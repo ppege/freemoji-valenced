@@ -31,12 +31,15 @@ let toasts: any[]
 let premiumType = 0
 let modules: Record<string, any>
 let storageCache: any
+let storageSaved: any
+let getterTouched = false
 
 function setup() {
 	sent = []
 	stickerCalls = []
 	toasts = []
 	storageCache = undefined
+	storageSaved = { schema: 1, stickerSize: 160 }
 
 	const Messages = {
 		receiveMessage() {},
@@ -60,6 +63,16 @@ function setup() {
 		canUseAnimatedEmojis: (u: any) => u.premiumType === 2,
 		canUseCustomStickersEverywhere: (u: any) => u.premiumType === 2,
 	}
+	// Shape suspected on current Discord: checks live on a named object export
+	const PremiumModule = { UserPremiumUtils: Premium, somethingElse: 1 }
+	getterTouched = false
+	const Decoy = Object.defineProperty({}, 'lazy', {
+		enumerable: true,
+		get() {
+			getterTouched = true
+			return Premium
+		},
+	})
 	const StickerUtils = {
 		StickerSendability: {
 			SENDABLE: 0,
@@ -90,16 +103,29 @@ function setup() {
 		s4: { id: 's4', name: 'lottie', type: 2, guild_id: 'G2', format_type: 3 },
 	}
 
-	const all = [Messages, Premium, StickerUtils, Uploads]
+	// StickerUtils as a default export, the rest as plain namespaces
+	const all = [
+		Decoy,
+		Messages,
+		PremiumModule,
+		{ default: StickerUtils },
+		Uploads,
+	]
 	;(globalThis as any).valenced = {
 		modules: {
 			finders: {
 				getModules(filter: any, cb: Fn) {
-					const m = all.find(x => filter.props.every((p: string) => p in x))
-					if (m) cb(m, 1)
+					all.forEach((exports, id) => {
+						if (filter.fn(filter.args, id, exports, true)) cb(exports, id)
+					})
 					return () => {}
 				},
-				filters: { withProps: (...props: string[]) => ({ props }) },
+				filters: {
+					FilterScopes: { Initialized: 1 },
+					createFilterGenerator:
+						(fn: Fn) =>
+						(...args: any[]) => ({ fn, args }),
+				},
 			},
 		},
 		patcher: { before, instead },
@@ -129,6 +155,10 @@ function setup() {
 			getJsonStorage: (_p: string, o: any) => ({
 				get cache() {
 					return storageCache ?? o.default
+				},
+				get: async () => storageSaved,
+				set: async (v: any) => {
+					storageSaved = { ...storageSaved, ...v }
 				},
 			}),
 		},
@@ -218,7 +248,7 @@ test('sendStickers: usable stickers go through, unusable become links', () => {
 
 	modules.Messages.sendStickers('c1', ['s2', 's3'])
 	expect(sent[0].content).toBe(
-		'[away](https://media.discordapp.net/stickers/s3.gif?size=160)',
+		'[away](https://media.discordapp.net/stickers/s3.gif?size=320&quality=lossless)',
 	)
 	expect(sent[0].stickerIds).toEqual(['s2'])
 })
@@ -235,7 +265,7 @@ test('sticker suggestions attached to a message are converted', () => {
 		stickerIds: ['s3', 's1'],
 	})
 	expect(sent[0].content).toBe(
-		'lol [away](https://media.discordapp.net/stickers/s3.gif?size=160)',
+		'lol [away](https://media.discordapp.net/stickers/s3.gif?size=320&quality=lossless)',
 	)
 	expect(sent[0].stickerIds).toEqual(['s1'])
 })
@@ -260,4 +290,21 @@ test('stopping the plugin restores the originals', () => {
 	expect(modules.Premium.canUseEmojisEverywhere({ premiumType: 0 })).toBe(false)
 	modules.Messages.sendMessage('c1', msg('<:other:2>'))
 	expect(sent[0].content).toBe('<:other:2>')
+})
+
+test('nested and default-export containers get patched, getters are not read', () => {
+	expect(getterTouched).toBe(false)
+	expect(modules.Premium.canUseEmojisEverywhere({ premiumType: 0 })).toBe(true)
+	expect(
+		modules.StickerUtils.isSendableSticker(
+			{ type: 2, guild_id: 'G2' },
+			{ premiumType: 0 },
+			{},
+		),
+	).toBe(true)
+})
+
+test('settings saved by 1.0.0 move to 320px stickers', async () => {
+	await new Promise(r => setTimeout(r, 0))
+	expect(storageSaved).toEqual({ schema: 2, stickerSize: 320 })
 })

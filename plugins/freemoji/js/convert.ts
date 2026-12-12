@@ -33,11 +33,18 @@ export function emojiUrl(emoji: EmojiRef, size: number): string {
 	return `https://cdn.discordapp.com/emojis/${emoji.id}.${ext}?size=${size}&quality=lossless`
 }
 
-/** Returns `null` for Lottie stickers, which have no image form. */
+/** Largest size Discord stores stickers at. */
+export const MAX_STICKER_SIZE = 320
+
+/**
+ * Returns `null` for Lottie stickers, which have no image form.
+ * Asks for a lossless image, so the media proxy doesn't recompress it.
+ */
 export function stickerUrl(sticker: StickerRef, size: number): string | null {
 	if (sticker.format_type === StickerFormat.LOTTIE) return null
 	const ext = sticker.format_type === StickerFormat.GIF ? 'gif' : 'png'
-	return `https://media.discordapp.net/stickers/${sticker.id}.${ext}?size=${size}`
+	const px = Math.min(size, MAX_STICKER_SIZE)
+	return `https://media.discordapp.net/stickers/${sticker.id}.${ext}?size=${px}&quality=lossless`
 }
 
 /** Strips characters that would break masked link text. */

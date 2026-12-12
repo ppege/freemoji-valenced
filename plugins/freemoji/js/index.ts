@@ -1,10 +1,12 @@
 import { applyPatches } from './patches'
 import Settings from './Settings'
-import { getStorage } from './storage'
+import { migrate } from './storage'
 
 export default plugin({
 	start({ cleanup }) {
-		getStorage()
+		migrate().catch(e =>
+			console.error('[Freemoji] settings migration failed', e),
+		)
 		applyPatches(cleanup)
 	},
 	SettingsComponent: Settings,

@@ -16,7 +16,7 @@ const {
 } = Design
 
 const emojiSizes = [32, 48, 64, 96, 128]
-const stickerSizes = [80, 160, 320]
+const stickerSizes = [160, 320]
 const previewEmoji = {
 	id: '926602689213767680',
 	name: 'preview',
@@ -97,6 +97,7 @@ export default function Settings() {
 
 				<TableRadioGroup
 					title="Sticker size"
+					description="160px matches a real sticker's size but looks softer. 320px is sharp but shows twice as big."
 					value={String(s.stickerSize)}
 					onChange={(v: string) => set({ stickerSize: Number(v) })}
 				>
@@ -119,7 +120,7 @@ export default function Settings() {
 							label={label}
 							trailing={
 								<TableRow.TrailingText
-									text={status[key] ? 'Active' : 'Not found'}
+									text={status[key] ? `Active (${status[key]})` : 'Not found'}
 								/>
 							}
 						/>

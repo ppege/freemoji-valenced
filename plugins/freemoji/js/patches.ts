@@ -1,22 +1,21 @@
 import { ToastActionCreators } from '@valenced/discord/actions'
 import { Stores } from '@valenced/discord/flux'
-import { getModules } from '@valenced/modules/finders'
-import { withProps } from '@valenced/modules/finders/filters'
 import { before, instead } from '@valenced/patcher'
 import { appendLinks, formatLink, rewriteEmojis, stickerUrl } from './convert'
+import { onContainers } from './find'
 import { settings } from './storage'
 import type { EmojiRef, StickerRef } from './convert'
 
 type Fn = (...args: any[]) => any
 type Cleanup = () => unknown
 
-/** Which Discord modules were found and patched. Shown on the settings page. */
+/** How many Discord objects each patch attached to. Shown on the settings page. */
 export const status = {
-	premiumChecks: false,
-	stickerChecks: false,
-	messages: false,
-	sendStickers: false,
-	uploads: false,
+	premiumChecks: 0,
+	stickerChecks: 0,
+	messages: 0,
+	sendStickers: 0,
+	uploads: 0,
 }
 
 /// ORIGINAL CHECKS
@@ -174,142 +173,118 @@ export function applyPatches(cleanup: (...fns: Cleanup[]) => void) {
 
 	// Premium checks: let the picker and autocomplete offer every emoji and sticker
 	cleanup(
-		getModules(
-			withProps<Record<string, Fn>>(
-				'canUseEmojisEverywhere',
-				'canUseAnimatedEmojis',
-			),
-			mod => {
-				realCanUseEmojisEverywhere = mod.canUseEmojisEverywhere
-				realCanUseAnimatedEmojis = mod.canUseAnimatedEmojis
+		onContainers(['canUseEmojisEverywhere', 'canUseAnimatedEmojis'], mod => {
+			realCanUseEmojisEverywhere ??= mod.canUseEmojisEverywhere
+			realCanUseAnimatedEmojis ??= mod.canUseAnimatedEmojis
 
+			cleanup(
+				instead(mod, 'canUseEmojisEverywhere', allow('emojis')),
+				instead(mod, 'canUseAnimatedEmojis', allow('emojis')),
+			)
+			if (typeof mod.canUseCustomStickersEverywhere === 'function')
 				cleanup(
-					instead(mod, 'canUseEmojisEverywhere', allow('emojis')),
-					instead(mod, 'canUseAnimatedEmojis', allow('emojis')),
+					instead(mod, 'canUseCustomStickersEverywhere', allow('stickers')),
 				)
-				if (typeof mod.canUseCustomStickersEverywhere === 'function')
-					cleanup(
-						instead(mod, 'canUseCustomStickersEverywhere', allow('stickers')),
-					)
 
-				status.premiumChecks = true
-			},
-			{ max: 1 },
-		),
+			status.premiumChecks++
+		}),
 	)
 
 	// Sticker checks: make locked stickers tappable in the picker
 	cleanup(
-		getModules(
-			withProps<Record<string, any>>('getStickerSendability'),
-			mod => {
-				realGetStickerSendability = mod.getStickerSendability
-				if (typeof mod.isSendableSticker === 'function')
-					realIsSendableSticker = mod.isSendableSticker
-				SENDABLE = mod.StickerSendability?.SENDABLE ?? 0
+		onContainers(['getStickerSendability'], mod => {
+			realGetStickerSendability ??= mod.getStickerSendability
+			if (typeof mod.isSendableSticker === 'function')
+				realIsSendableSticker ??= mod.isSendableSticker
+			SENDABLE = mod.StickerSendability?.SENDABLE ?? SENDABLE
 
-				cleanup(
-					instead(mod, 'getStickerSendability', function (args, original) {
-						return enabled('stickers') ? SENDABLE : original.apply(this, args)
-					}),
-				)
-				if (typeof mod.isSendableSticker === 'function')
-					cleanup(instead(mod, 'isSendableSticker', allow('stickers')))
+			cleanup(
+				instead(mod, 'getStickerSendability', function (args, original) {
+					return enabled('stickers') ? SENDABLE : original.apply(this, args)
+				}),
+			)
+			if (typeof mod.isSendableSticker === 'function')
+				cleanup(instead(mod, 'isSendableSticker', allow('stickers')))
 
-				status.stickerChecks = true
-			},
-			{ max: 1 },
-		),
+			status.stickerChecks++
+		}),
 	)
 
 	// Message sending: rewrite content before it leaves the client
 	cleanup(
-		getModules(
-			withProps<Record<string, Fn>>('sendMessage', 'receiveMessage'),
-			Messages => {
+		onContainers(['sendMessage', 'receiveMessage'], Messages => {
+			cleanup(
+				// sendMessage(channelId, message, waitForChannelReady?, options?)
+				before(Messages, 'sendMessage', args => {
+					processMessage(args[0], args[1])
+					processMessageStickers(args[0], args[1], args[3])
+					return args
+				}),
+			)
+
+			if (typeof Messages.editMessage === 'function')
 				cleanup(
-					// sendMessage(channelId, message, waitForChannelReady?, options?)
-					before(Messages, 'sendMessage', args => {
-						processMessage(args[0], args[1])
-						processMessageStickers(args[0], args[1], args[3])
+					// editMessage(channelId, messageId, message)
+					before(Messages, 'editMessage', args => {
+						processMessage(args[0], args[2])
 						return args
 					}),
 				)
 
-				if (typeof Messages.editMessage === 'function')
-					cleanup(
-						// editMessage(channelId, messageId, message)
-						before(Messages, 'editMessage', args => {
-							processMessage(args[0], args[2])
-							return args
-						}),
-					)
+			if (typeof Messages.sendStickers === 'function') {
+				cleanup(
+					// sendStickers(channelId, stickerIds, content?, options?, tts?)
+					instead(Messages, 'sendStickers', function (args, original) {
+						const [channelId, ids, content, options, tts] = args
+						if (!Array.isArray(ids)) return original.apply(this, args)
 
-				if (typeof Messages.sendStickers === 'function') {
-					cleanup(
-						// sendStickers(channelId, stickerIds, content?, options?, tts?)
-						instead(Messages, 'sendStickers', function (args, original) {
-							const [channelId, ids, content, options, tts] = args
-							if (!Array.isArray(ids)) return original.apply(this, args)
+						const { usable, links } = splitStickers(channelId, ids)
+						if (!links.length)
+							return usable.length
+								? original.call(this, channelId, usable, content, options, tts)
+								: Promise.resolve()
 
-							const { usable, links } = splitStickers(channelId, ids)
-							if (!links.length)
-								return usable.length
-									? original.call(
-											this,
-											channelId,
-											usable,
-											content,
-											options,
-											tts,
-										)
-									: Promise.resolve()
+						return Messages.sendMessage(
+							channelId,
+							{
+								content: appendLinks(
+									typeof content === 'string' ? content : '',
+									links,
+								),
+								tts: Boolean(tts),
+								invalidEmojis: [],
+								validNonShortcutEmojis: [],
+							},
+							undefined,
+							{ ...options, stickerIds: usable },
+						)
+					}),
+				)
+				status.sendStickers++
+			}
 
-							return Messages.sendMessage(
-								channelId,
-								{
-									content: appendLinks(
-										typeof content === 'string' ? content : '',
-										links,
-									),
-									tts: Boolean(tts),
-									invalidEmojis: [],
-									validNonShortcutEmojis: [],
-								},
-								undefined,
-								{ ...options, stickerIds: usable },
-							)
-						}),
-					)
-					status.sendStickers = true
-				}
-
-				status.messages = true
-			},
-			{ max: 1 },
-		),
+			status.messages++
+		}),
 	)
 
 	// Messages sent with attachments go through the uploader instead
 	cleanup(
-		getModules(
-			withProps<Record<string, Fn>>('uploadLocalFiles'),
-			Uploads => {
-				cleanup(
-					before(Uploads, 'uploadLocalFiles', args => {
-						const opts = args[0]
-						processMessage(opts?.channelId, opts?.parsedMessage)
-						return args
-					}),
-				)
-				status.uploads = true
-			},
-			{ max: 1 },
-		),
+		onContainers(['uploadLocalFiles'], Uploads => {
+			cleanup(
+				before(Uploads, 'uploadLocalFiles', args => {
+					const opts = args[0]
+					processMessage(opts?.channelId, opts?.parsedMessage)
+					return args
+				}),
+			)
+			status.uploads++
+		}),
 	)
 
 	cleanup(() => {
 		for (const key of Object.keys(status) as (keyof typeof status)[])
-			status[key] = false
+			status[key] = 0
+		realCanUseEmojisEverywhere = realCanUseAnimatedEmojis = undefined
+		realGetStickerSendability = realIsSendableSticker = undefined
 	})
 }

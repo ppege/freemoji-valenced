@@ -48,8 +48,11 @@ describe('rewriteEmojis', () => {
 
 describe('stickerUrl', () => {
 	test('png, apng, gif and lottie', () => {
-		expect(stickerUrl({ id: '1', name: 'a', format_type: 1 }, 160)).toBe(
-			'https://media.discordapp.net/stickers/1.png?size=160',
+		expect(stickerUrl({ id: '1', name: 'a', format_type: 1 }, 320)).toBe(
+			'https://media.discordapp.net/stickers/1.png?size=320&quality=lossless',
+		)
+		expect(stickerUrl({ id: '1', name: 'a', format_type: 1 }, 512)).toContain(
+			'size=320&',
 		)
 		expect(stickerUrl({ id: '2', name: 'a', format_type: 2 }, 160)).toContain(
 			'2.png',
