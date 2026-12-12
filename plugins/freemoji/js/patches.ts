@@ -1,0 +1,315 @@
+import { ToastActionCreators } from '@valenced/discord/actions'
+import { Stores } from '@valenced/discord/flux'
+import { getModules } from '@valenced/modules/finders'
+import { withProps } from '@valenced/modules/finders/filters'
+import { before, instead } from '@valenced/patcher'
+import { appendLinks, formatLink, rewriteEmojis, stickerUrl } from './convert'
+import { settings } from './storage'
+import type { EmojiRef, StickerRef } from './convert'
+
+type Fn = (...args: any[]) => any
+type Cleanup = () => unknown
+
+/** Which Discord modules were found and patched. Shown on the settings page. */
+export const status = {
+	premiumChecks: false,
+	stickerChecks: false,
+	messages: false,
+	sendStickers: false,
+	uploads: false,
+}
+
+/// ORIGINAL CHECKS
+// Kept unpatched so the plugin can still ask "does this user really have Nitro?"
+
+let realCanUseEmojisEverywhere: Fn | undefined
+let realCanUseAnimatedEmojis: Fn | undefined
+let realGetStickerSendability: Fn | undefined
+let realIsSendableSticker: Fn | undefined
+let SENDABLE = 0
+
+const store = <T>(name: string) => Stores[name] as T | undefined
+
+const currentUser = () =>
+	store<{ getCurrentUser(): any }>('UserStore')?.getCurrentUser()
+
+const getChannel = (id: string) =>
+	store<{ getChannel(id: string): any }>('ChannelStore')?.getChannel(id)
+
+/** Calls a real check, falling back to the user's Nitro tier when the check is missing or throws. */
+function realCheck(fn: Fn | undefined, ...args: unknown[]): boolean {
+	try {
+		if (fn) return Boolean(fn(...args))
+	} catch (e) {
+		console.warn('[Freemoji] check failed, using fallback', e)
+	}
+	return Boolean(currentUser()?.premiumType)
+}
+
+/// EMOJIS
+
+function resolveUnusableEmoji(
+	token: EmojiRef,
+	guildId: string | undefined,
+): EmojiRef | null {
+	const user = currentUser()
+	const emoji = store<{ getCustomEmojiById(id: string): any }>(
+		'EmojiStore',
+	)?.getCustomEmojiById(token.id)
+
+	const animated = emoji?.animated ?? token.animated
+	const sameGuild = emoji?.guildId != null && emoji.guildId === guildId
+
+	const usable =
+		emoji?.available !== false &&
+		(!animated || realCheck(realCanUseAnimatedEmojis, user)) &&
+		(sameGuild || realCheck(realCanUseEmojisEverywhere, user))
+
+	if (usable) return null
+	return { id: token.id, name: emoji?.name ?? token.name, animated }
+}
+
+/** Rewrites unusable emojis in a message object in place. */
+function processMessage(channelId: string | undefined, message: any) {
+	const s = settings()
+	if (!s.emojis || typeof message?.content !== 'string') return
+
+	const guildId = channelId ? getChannel(channelId)?.guild_id : undefined
+	const { content, replaced } = rewriteEmojis(
+		message.content,
+		token => resolveUnusableEmoji(token, guildId ?? undefined),
+		s.emojiSize,
+		s.linkStyle,
+	)
+
+	if (!replaced) return
+	message.content = content
+	// Stops Discord from blocking the send with a Nitro upsell
+	if (Array.isArray(message.invalidEmojis)) message.invalidEmojis = []
+}
+
+/// STICKERS
+
+function isStickerUsable(sticker: any, channel: any): boolean {
+	const user = currentUser()
+	try {
+		if (realGetStickerSendability)
+			return realGetStickerSendability(sticker, user, channel) === SENDABLE
+		if (realIsSendableSticker)
+			return Boolean(realIsSendableSticker(sticker, user, channel))
+	} catch (e) {
+		console.warn('[Freemoji] sticker check failed, using fallback', e)
+	}
+
+	// Fallback: standard stickers are free, guild stickers need the same guild or Nitro
+	if (sticker.type === 1) return true
+	return sticker.guild_id === channel?.guild_id || Boolean(user?.premiumType)
+}
+
+interface StickerSplit {
+	usable: string[]
+	links: string[]
+	/** Lottie stickers, which can't be sent as images. */
+	skipped: number
+}
+
+function splitStickers(
+	channelId: string,
+	ids: readonly string[],
+): StickerSplit {
+	const s = settings()
+	const split: StickerSplit = { usable: [], links: [], skipped: 0 }
+	const channel = getChannel(channelId)
+	const stickerStore = store<{ getStickerById(id: string): any }>(
+		'StickersStore',
+	)
+
+	for (const id of ids) {
+		const sticker = stickerStore?.getStickerById(id)
+		if (!s.stickers || !sticker || isStickerUsable(sticker, channel)) {
+			split.usable.push(id)
+			continue
+		}
+
+		const url = stickerUrl(sticker as StickerRef, s.stickerSize)
+		if (url) split.links.push(formatLink(url, sticker.name, s.linkStyle))
+		else split.skipped++
+	}
+
+	if (split.skipped)
+		ToastActionCreators.open('freemoji-lottie', {
+			text: "Animated Discord stickers (Lottie) can't be sent as images",
+			variant: 'critical',
+		})
+
+	return split
+}
+
+/** Moves unusable stickers in `options.stickerIds` into the message content. */
+function processMessageStickers(channelId: string, message: any, options: any) {
+	const ids = options?.stickerIds
+	if (
+		!Array.isArray(ids) ||
+		!ids.length ||
+		typeof message?.content !== 'string'
+	)
+		return
+
+	const { usable, links } = splitStickers(channelId, ids)
+	if (!links.length) return
+
+	message.content = appendLinks(message.content, links)
+	options.stickerIds = usable
+}
+
+/// PATCHES
+
+export function applyPatches(cleanup: (...fns: Cleanup[]) => void) {
+	const enabled = (key: 'emojis' | 'stickers') => settings()[key]
+
+	const allow = (key: 'emojis' | 'stickers') =>
+		function (this: unknown, args: any[], original: Fn) {
+			return enabled(key) || original.apply(this, args)
+		}
+
+	// Premium checks: let the picker and autocomplete offer every emoji and sticker
+	cleanup(
+		getModules(
+			withProps<Record<string, Fn>>(
+				'canUseEmojisEverywhere',
+				'canUseAnimatedEmojis',
+			),
+			mod => {
+				realCanUseEmojisEverywhere = mod.canUseEmojisEverywhere
+				realCanUseAnimatedEmojis = mod.canUseAnimatedEmojis
+
+				cleanup(
+					instead(mod, 'canUseEmojisEverywhere', allow('emojis')),
+					instead(mod, 'canUseAnimatedEmojis', allow('emojis')),
+				)
+				if (typeof mod.canUseCustomStickersEverywhere === 'function')
+					cleanup(
+						instead(mod, 'canUseCustomStickersEverywhere', allow('stickers')),
+					)
+
+				status.premiumChecks = true
+			},
+			{ max: 1 },
+		),
+	)
+
+	// Sticker checks: make locked stickers tappable in the picker
+	cleanup(
+		getModules(
+			withProps<Record<string, any>>('getStickerSendability'),
+			mod => {
+				realGetStickerSendability = mod.getStickerSendability
+				if (typeof mod.isSendableSticker === 'function')
+					realIsSendableSticker = mod.isSendableSticker
+				SENDABLE = mod.StickerSendability?.SENDABLE ?? 0
+
+				cleanup(
+					instead(mod, 'getStickerSendability', function (args, original) {
+						return enabled('stickers') ? SENDABLE : original.apply(this, args)
+					}),
+				)
+				if (typeof mod.isSendableSticker === 'function')
+					cleanup(instead(mod, 'isSendableSticker', allow('stickers')))
+
+				status.stickerChecks = true
+			},
+			{ max: 1 },
+		),
+	)
+
+	// Message sending: rewrite content before it leaves the client
+	cleanup(
+		getModules(
+			withProps<Record<string, Fn>>('sendMessage', 'receiveMessage'),
+			Messages => {
+				cleanup(
+					// sendMessage(channelId, message, waitForChannelReady?, options?)
+					before(Messages, 'sendMessage', args => {
+						processMessage(args[0], args[1])
+						processMessageStickers(args[0], args[1], args[3])
+						return args
+					}),
+				)
+
+				if (typeof Messages.editMessage === 'function')
+					cleanup(
+						// editMessage(channelId, messageId, message)
+						before(Messages, 'editMessage', args => {
+							processMessage(args[0], args[2])
+							return args
+						}),
+					)
+
+				if (typeof Messages.sendStickers === 'function') {
+					cleanup(
+						// sendStickers(channelId, stickerIds, content?, options?, tts?)
+						instead(Messages, 'sendStickers', function (args, original) {
+							const [channelId, ids, content, options, tts] = args
+							if (!Array.isArray(ids)) return original.apply(this, args)
+
+							const { usable, links } = splitStickers(channelId, ids)
+							if (!links.length)
+								return usable.length
+									? original.call(
+											this,
+											channelId,
+											usable,
+											content,
+											options,
+											tts,
+										)
+									: Promise.resolve()
+
+							return Messages.sendMessage(
+								channelId,
+								{
+									content: appendLinks(
+										typeof content === 'string' ? content : '',
+										links,
+									),
+									tts: Boolean(tts),
+									invalidEmojis: [],
+									validNonShortcutEmojis: [],
+								},
+								undefined,
+								{ ...options, stickerIds: usable },
+							)
+						}),
+					)
+					status.sendStickers = true
+				}
+
+				status.messages = true
+			},
+			{ max: 1 },
+		),
+	)
+
+	// Messages sent with attachments go through the uploader instead
+	cleanup(
+		getModules(
+			withProps<Record<string, Fn>>('uploadLocalFiles'),
+			Uploads => {
+				cleanup(
+					before(Uploads, 'uploadLocalFiles', args => {
+						const opts = args[0]
+						processMessage(opts?.channelId, opts?.parsedMessage)
+						return args
+					}),
+				)
+				status.uploads = true
+			},
+			{ max: 1 },
+		),
+	)
+
+	cleanup(() => {
+		for (const key of Object.keys(status) as (keyof typeof status)[])
+			status[key] = false
+	})
+}

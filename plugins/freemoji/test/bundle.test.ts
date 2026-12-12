@@ -1,0 +1,263 @@
+/**
+ * Runs the built bundle (build/js/index.js) against a fake Valenced runtime
+ * and fake Discord modules. Checks the patch wiring end to end.
+ */
+import { beforeEach, expect, test } from 'bun:test'
+import { readFileSync } from 'node:fs'
+
+const code = readFileSync(`${import.meta.dir}/../build/js/index.js`, 'utf8')
+
+type Fn = (...a: any[]) => any
+
+// Minimal patcher with the same call shapes as @valenced/patcher
+function before(obj: any, key: string, hook: Fn) {
+	const orig = obj[key]
+	obj[key] = function (this: any, ...args: any[]) {
+		return orig.apply(this, hook(args))
+	}
+	return () => (obj[key] = orig)
+}
+function instead(obj: any, key: string, hook: Fn) {
+	const orig = obj[key]
+	obj[key] = function (this: any, ...args: any[]) {
+		return hook.call(this, args, orig)
+	}
+	return () => (obj[key] = orig)
+}
+
+let sent: any[]
+let stickerCalls: any[]
+let toasts: any[]
+let premiumType = 0
+let modules: Record<string, any>
+let storageCache: any
+
+function setup() {
+	sent = []
+	stickerCalls = []
+	toasts = []
+	storageCache = undefined
+
+	const Messages = {
+		receiveMessage() {},
+		sendMessage(channelId: string, message: any, _w?: any, options?: any) {
+			sent.push({
+				channelId,
+				content: message.content,
+				invalidEmojis: message.invalidEmojis,
+				stickerIds: options?.stickerIds,
+			})
+		},
+		editMessage(channelId: string, _id: string, message: any) {
+			sent.push({ channelId, edit: true, content: message.content })
+		},
+		sendStickers(channelId: string, ids: string[]) {
+			stickerCalls.push({ channelId, ids })
+		},
+	}
+	const Premium = {
+		canUseEmojisEverywhere: (u: any) => u.premiumType === 2,
+		canUseAnimatedEmojis: (u: any) => u.premiumType === 2,
+		canUseCustomStickersEverywhere: (u: any) => u.premiumType === 2,
+	}
+	const StickerUtils = {
+		StickerSendability: {
+			SENDABLE: 0,
+			SENDABLE_WITH_PREMIUM: 1,
+			NONSENDABLE: 2,
+		},
+		getStickerSendability: (s: any, u: any, c: any) =>
+			s.type === 1 || s.guild_id === c?.guild_id || u.premiumType === 2 ? 0 : 1,
+		isSendableSticker: (s: any, u: any, c: any) =>
+			StickerUtils.getStickerSendability(s, u, c) === 0,
+	}
+	const Uploads = {
+		uploadLocalFiles(o: any) {
+			sent.push({ upload: true, content: o.parsedMessage.content })
+		},
+	}
+	modules = { Messages, Premium, StickerUtils, Uploads }
+
+	const emojis: Record<string, any> = {
+		'1': { id: '1', name: 'home', guildId: 'G1', animated: false },
+		'2': { id: '2', name: 'other', guildId: 'G2', animated: false },
+		'3': { id: '3', name: 'dance', guildId: 'G1', animated: true },
+	}
+	const stickers: Record<string, any> = {
+		s1: { id: 's1', name: 'free', type: 1, format_type: 1 },
+		s2: { id: 's2', name: 'here', type: 2, guild_id: 'G1', format_type: 1 },
+		s3: { id: 's3', name: 'away', type: 2, guild_id: 'G2', format_type: 4 },
+		s4: { id: 's4', name: 'lottie', type: 2, guild_id: 'G2', format_type: 3 },
+	}
+
+	const all = [Messages, Premium, StickerUtils, Uploads]
+	;(globalThis as any).valenced = {
+		modules: {
+			finders: {
+				getModules(filter: any, cb: Fn) {
+					const m = all.find(x => filter.props.every((p: string) => p in x))
+					if (m) cb(m, 1)
+					return () => {}
+				},
+				filters: { withProps: (...props: string[]) => ({ props }) },
+			},
+		},
+		patcher: { before, instead },
+		discord: {
+			flux: {
+				Stores: {
+					UserStore: { getCurrentUser: () => ({ id: 'me', premiumType }) },
+					ChannelStore: {
+						getChannel: (id: string) => ({
+							id,
+							guild_id: id === 'dm' ? null : 'G1',
+						}),
+					},
+					EmojiStore: { getCustomEmojiById: (id: string) => emojis[id] },
+					StickersStore: { getStickerById: (id: string) => stickers[id] },
+				},
+			},
+			actions: {
+				ToastActionCreators: {
+					open: (k: string, o: any) => toasts.push([k, o]),
+				},
+			},
+			design: { Design: {} },
+		},
+		jsonStorage: {
+			pluginStoragePathFor: (id: string) => `plugins/${id}/storage.json`,
+			getJsonStorage: (_p: string, o: any) => ({
+				get cache() {
+					return storageCache ?? o.default
+				},
+			}),
+		},
+		react: { ReactJSXRuntime: {}, ReactNative: {} },
+	}
+	;(globalThis as any).plugin = (o: any) => o
+
+	const result: any = new Function(`return ${code}`)()
+	const plugin = result.default
+	const cleanups: Fn[] = []
+	plugin.start({ cleanup: (...f: Fn[]) => cleanups.push(...f) })
+	return { plugin, cleanups }
+}
+
+let ctx: ReturnType<typeof setup>
+beforeEach(() => {
+	premiumType = 0
+	ctx = setup()
+})
+
+const msg = (content: string) => ({
+	content,
+	invalidEmojis: [{ id: 'x' }],
+	validNonShortcutEmojis: [],
+})
+
+test('bundle exports a plugin with start and SettingsComponent', () => {
+	expect(typeof ctx.plugin.start).toBe('function')
+	expect(typeof ctx.plugin.SettingsComponent).toBe('function')
+})
+
+test('picker checks report unlocked', () => {
+	const u = { premiumType: 0 }
+	expect(modules.Premium.canUseEmojisEverywhere(u)).toBe(true)
+	expect(modules.Premium.canUseAnimatedEmojis(u)).toBe(true)
+	expect(modules.Premium.canUseCustomStickersEverywhere(u)).toBe(true)
+	expect(
+		modules.StickerUtils.getStickerSendability(
+			{ type: 2, guild_id: 'G2' },
+			u,
+			{},
+		),
+	).toBe(0)
+})
+
+test('same-guild static emoji is kept, other-guild and animated are replaced', () => {
+	modules.Messages.sendMessage(
+		'c1',
+		msg('hey <:home:1> <:other:2> <a:dance:3>'),
+	)
+	const out = sent[0]
+	expect(out.content).toContain('<:home:1>')
+	expect(out.content).toContain(
+		'[other](https://cdn.discordapp.com/emojis/2.webp?size=48',
+	)
+	expect(out.content).toContain(
+		'[dance](https://cdn.discordapp.com/emojis/3.gif?size=48',
+	)
+	expect(out.invalidEmojis).toEqual([])
+})
+
+test('in DMs every custom emoji is replaced', () => {
+	modules.Messages.sendMessage('dm', msg('<:home:1>'))
+	expect(sent[0].content).toContain('emojis/1.webp')
+})
+
+test('real Nitro users are left alone', () => {
+	premiumType = 2
+	modules.Messages.sendMessage('c1', msg('<:other:2> <a:dance:3>'))
+	expect(sent[0].content).toBe('<:other:2> <a:dance:3>')
+})
+
+test('edits and uploads are rewritten too', () => {
+	modules.Messages.editMessage('c1', 'm1', { content: '<:other:2>' })
+	modules.Uploads.uploadLocalFiles({
+		channelId: 'c1',
+		parsedMessage: { content: '<:other:2>' },
+	})
+	expect(sent[0].content).toContain('emojis/2.webp')
+	expect(sent[1].content).toContain('emojis/2.webp')
+})
+
+test('sendStickers: usable stickers go through, unusable become links', () => {
+	modules.Messages.sendStickers('c1', ['s1', 's2'])
+	expect(stickerCalls).toEqual([{ channelId: 'c1', ids: ['s1', 's2'] }])
+	expect(sent).toEqual([])
+
+	modules.Messages.sendStickers('c1', ['s2', 's3'])
+	expect(sent[0].content).toBe(
+		'[away](https://media.discordapp.net/stickers/s3.gif?size=160)',
+	)
+	expect(sent[0].stickerIds).toEqual(['s2'])
+})
+
+test('lottie stickers show a toast and are not sent', () => {
+	modules.Messages.sendStickers('c1', ['s4'])
+	expect(sent).toEqual([])
+	expect(stickerCalls).toEqual([])
+	expect(toasts[0][0]).toBe('freemoji-lottie')
+})
+
+test('sticker suggestions attached to a message are converted', () => {
+	modules.Messages.sendMessage('c1', msg('lol'), undefined, {
+		stickerIds: ['s3', 's1'],
+	})
+	expect(sent[0].content).toBe(
+		'lol [away](https://media.discordapp.net/stickers/s3.gif?size=160)',
+	)
+	expect(sent[0].stickerIds).toEqual(['s1'])
+})
+
+test('settings: plain links, custom size, and switches off', () => {
+	storageCache = { linkStyle: 'plain', emojiSize: 96 }
+	modules.Messages.sendMessage('c1', msg('<:other:2>'))
+	expect(sent[0].content).toBe(
+		'https://cdn.discordapp.com/emojis/2.webp?size=96&quality=lossless',
+	)
+
+	storageCache = { emojis: false, stickers: false }
+	expect(modules.Premium.canUseEmojisEverywhere({ premiumType: 0 })).toBe(false)
+	modules.Messages.sendMessage('c1', msg('<:other:2>'))
+	expect(sent[1].content).toBe('<:other:2>')
+	modules.Messages.sendStickers('c1', ['s3'])
+	expect(stickerCalls.at(-1).ids).toEqual(['s3'])
+})
+
+test('stopping the plugin restores the originals', () => {
+	for (const c of ctx.cleanups.reverse()) c()
+	expect(modules.Premium.canUseEmojisEverywhere({ premiumType: 0 })).toBe(false)
+	modules.Messages.sendMessage('c1', msg('<:other:2>'))
+	expect(sent[0].content).toBe('<:other:2>')
+})
