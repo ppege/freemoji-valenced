@@ -1,5 +1,6 @@
 import { scanFunctions } from './find'
-import { rowSamples, status } from './patches'
+import { jumboCompare, rowSamples, status } from './patches'
+import { diffRows } from './render'
 import { settings } from './storage'
 
 /** Names that look like Nitro, emoji lock or sticker lock checks. */
@@ -8,7 +9,7 @@ const SUSPECTS =
 
 /** Builds a plain-text report of what got patched and which lock checks exist. */
 export function buildReport(): string {
-	const lines = ['Freemoji 1.5.0 diagnostics', '', '[patched]']
+	const lines = ['Freemoji 1.5.1 diagnostics', '', '[patched]']
 
 	for (const [key, where] of Object.entries(status))
 		lines.push(`${key}: ${where.length ? where.join(' | ') : 'none'}`)
@@ -17,6 +18,19 @@ export function buildReport(): string {
 		'',
 		`emoji template: ${settings().emojiTemplate ? JSON.stringify(settings().emojiTemplate) : 'none yet'}`,
 	)
+
+	lines.push('', '[jumbo emoji: real vs Freemoji]')
+	if (jumboCompare.real && jumboCompare.fake) {
+		const diff = diffRows(jumboCompare.real, jumboCompare.fake)
+		lines.push(...(diff.length ? diff : ['no differences']))
+		lines.push(`real row keys: ${Object.keys(jumboCompare.real).join(', ')}`)
+		lines.push(
+			`real row: ${JSON.stringify({ ...jumboCompare.real, message: undefined }).slice(0, 1500)}`,
+		)
+	} else
+		lines.push(
+			`real: ${jumboCompare.real ? 'seen' : 'none seen yet'}, Freemoji: ${jumboCompare.fake ? 'seen' : 'none seen yet'}`,
+		)
 
 	lines.push(
 		'',

@@ -48,6 +48,8 @@ export interface RenderOptions {
 	sizes?: EmojiSizes
 	/** Looks up a sticker's name and format, such as from StickersStore. */
 	lookupSticker?: (id: string) => StickerInfo | undefined
+	/** Gets the IDs of messages whose emojis were changed. */
+	emojiMessageIds?: Set<string>
 }
 
 const emojiId = (url: unknown) =>
@@ -351,6 +353,7 @@ export function transformRows(rows: Node[], opts: RenderOptions): boolean {
 				replaced,
 			)
 			if (replaced.size) {
+				opts.emojiMessageIds?.add(String(message.id))
 				applyJumbo(message.content, replaced, sizes)
 				if (Array.isArray(message.embeds))
 					message.embeds = message.embeds.filter(
@@ -500,4 +503,70 @@ export function collectAfter(rows: Node[], into: RowSamples) {
 		)
 			into.fakeStickerAfter = cut(pick(m, ['id', 'content', 'embeds']))
 	}
+}
+
+/// JUMBO COMPARISON
+
+/** Fields that differ between any two messages, skipped when comparing. */
+const PER_MESSAGE =
+	/^(id|channelId|guildId|timestamp.*|username.*|avatar.*|authorId|reactions|tag.*|opTag.*|role.*|colorString|clan.*|displayNameStyles|accessibilityActions|swipeTo.*|isFirst|edited.*|mentioned|isCurrentUserMessageAuthor|embeds|codedLinks|attachments|stickers|content)$/
+
+const isSingleEmojiMessage = (m: Node) =>
+	Array.isArray(m?.content) &&
+	m.content.length === 1 &&
+	isCustomEmojiNode(m.content[0])
+
+/** Lists differing fields between two rows, for rows and messages and the emoji node. */
+export function diffRows(real: Node, fake: Node): string[] {
+	const out: string[] = []
+	const compare = (a: Node, b: Node, path: string, skip?: RegExp) => {
+		const keys = new Set([...Object.keys(a ?? {}), ...Object.keys(b ?? {})])
+		for (const k of keys) {
+			if (skip?.test(k)) continue
+			const va = JSON.stringify(a?.[k])
+			const vb = JSON.stringify(b?.[k])
+			if (va !== vb)
+				out.push(
+					`${path}${k}: real=${va?.slice(0, 200)} fake=${vb?.slice(0, 200)}`,
+				)
+		}
+	}
+	compare(real, fake, 'row.', /^(message|index|key|id)$/)
+	compare(real?.message, fake?.message, 'message.', PER_MESSAGE)
+	compare(
+		real?.message?.content?.[0],
+		fake?.message?.content?.[0],
+		'emoji.',
+		/^(id|alt|src|frozenSrc)$/,
+	)
+	return out
+}
+
+export interface JumboCompare {
+	real?: Node
+	fake?: Node
+}
+
+/** Keeps the latest real single-emoji row. Call before transforming. */
+export function captureRealJumbo(rows: Node[], into: JumboCompare) {
+	for (const row of rows)
+		if (
+			isSingleEmojiMessage(row?.message) &&
+			row.message.content[0].jumboable === true
+		)
+			into.real = JSON.parse(JSON.stringify(row))
+}
+
+/** Keeps the latest single-emoji row Freemoji made. Call after transforming. */
+export function captureFakeJumbo(
+	rows: Node[],
+	fakeIds: Set<string>,
+	into: JumboCompare,
+) {
+	for (const row of rows)
+		if (
+			isSingleEmojiMessage(row?.message) &&
+			fakeIds.has(String(row.message.id))
+		)
+			into.fake = JSON.parse(JSON.stringify(row))
 }

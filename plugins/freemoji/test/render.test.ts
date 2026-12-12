@@ -343,3 +343,41 @@ test('samples capture each kind of message and the same message after the change
 	expect(samples.fakeEmojiAfter).toContain('"id":"2"')
 	expect(samples.fakeStickerAfter).toContain('"asset":"3"')
 })
+
+test('diffRows reports row, message and emoji differences, skipping per-message fields', () => {
+	const {
+		diffRows,
+		captureRealJumbo,
+		captureFakeJumbo,
+	} = require('../js/render')
+	const real = {
+		type: 1,
+		height: 120,
+		message: {
+			id: '1',
+			username: 'a',
+			content: [realJumbo],
+			renderContentOnly: false,
+		},
+	}
+	const fake = {
+		type: 1,
+		height: 40,
+		message: {
+			id: '2',
+			username: 'b',
+			content: [{ ...realJumbo, id: '9', jumboable: false }],
+			renderContentOnly: false,
+		},
+	}
+	expect(diffRows(real, fake)).toEqual([
+		'row.height: real=120 fake=40',
+		'emoji.jumboable: real=true fake=false',
+	])
+
+	const into: any = {}
+	captureRealJumbo([real, fake], into)
+	captureFakeJumbo([real, fake], new Set(['2']), into)
+	expect(into.real.message.id).toBe('1')
+	expect(into.fake.message.id).toBe('2')
+})

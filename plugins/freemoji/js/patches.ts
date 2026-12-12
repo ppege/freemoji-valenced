@@ -4,6 +4,8 @@ import { before, instead } from '@valenced/patcher'
 import { appendLinks, formatLink, rewriteEmojis, stickerUrl } from './convert'
 import { watchContainers } from './find'
 import {
+	captureFakeJumbo,
+	captureRealJumbo,
 	collectAfter,
 	collectSamples,
 	defaultEmojiSizes,
@@ -17,7 +19,7 @@ import {
 import { getStorage, settings } from './storage'
 import type { EmojiRef, StickerRef } from './convert'
 import type { Watch } from './find'
-import type { EmojiSizes, RowSamples } from './render'
+import type { EmojiSizes, JumboCompare, RowSamples } from './render'
 
 type Fn = (...args: any[]) => any
 type Cleanup = () => unknown
@@ -368,6 +370,8 @@ const lookupSticker = (id: string) => {
 
 /** Shape of the last `updateRows` call with Freemoji content, for diagnostics. */
 export const rowSamples: RowSamples & { args?: string } = {}
+/** A real and a Freemoji single-emoji row, for finding why jumbo sizes differ. */
+export const jumboCompare: JumboCompare = {}
 
 function getChatModule(): Record<string, Fn> | undefined {
 	for (const name of ['NativeChatModule', 'DCDChatManager']) {
@@ -442,6 +446,8 @@ export function patchChatRows(cleanup: (...fns: Cleanup[]) => void) {
 				if (learnEmojiSizes(rows, sizes))
 					getStorage().set({ emojiSizes: { ...sizes } })
 
+				captureRealJumbo(rows, jumboCompare)
+				const emojiMessageIds = new Set<string>()
 				const changed = transformRows(rows, {
 					emojis: s.emojis,
 					stickers: s.stickers,
@@ -449,7 +455,9 @@ export function patchChatRows(cleanup: (...fns: Cleanup[]) => void) {
 					stickerTemplate: liveStickerTemplate ?? s.stickerTemplate,
 					sizes,
 					lookupSticker,
+					emojiMessageIds,
 				})
+				captureFakeJumbo(rows, emojiMessageIds, jumboCompare)
 				if (changed) collectAfter(rows, rowSamples)
 				if (changed && typeof raw === 'string')
 					args[at] = JSON.stringify(parsed)
