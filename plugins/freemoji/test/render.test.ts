@@ -405,3 +405,46 @@ test('jumbo comparison captures multi-emoji messages too', () => {
 	captureFakeJumbo([row], new Set(['m']), into)
 	expect(into.fake.message.id).toBe('m')
 })
+
+test('grid layout turns off once Freemoji removed the last embed', () => {
+	const link = emojiLink('1', 'x')
+	const only = [
+		{
+			message: {
+				content: [link],
+				embeds: [imageEmbed(link.target)],
+				attachments: [],
+				useAttachmentGridLayout: true,
+			},
+		},
+	]
+	transformRows(only, opts)
+	expect(only[0]!.message.useAttachmentGridLayout).toBe(false)
+
+	// Other media keeps the grid
+	const withPhoto = [
+		{
+			message: {
+				content: [emojiLink('2', 'y')],
+				embeds: [],
+				attachments: [{ id: 'photo' }],
+				useAttachmentGridLayout: true,
+			},
+		},
+	]
+	transformRows(withPhoto, opts)
+	expect(withPhoto[0]!.message.useAttachmentGridLayout).toBe(true)
+
+	// Untouched messages are left alone
+	const plain = [
+		{
+			message: {
+				content: [{ type: 'text', content: 'hi' }],
+				embeds: [],
+				useAttachmentGridLayout: true,
+			},
+		},
+	]
+	transformRows(plain, opts)
+	expect(plain[0]!.message.useAttachmentGridLayout).toBe(true)
+})

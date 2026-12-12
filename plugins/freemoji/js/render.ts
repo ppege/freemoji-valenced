@@ -337,7 +337,8 @@ export function transformRows(rows: Node[], opts: RenderOptions): boolean {
 		const message = row?.message
 		if (!message || typeof message !== 'object') continue
 
-		if (opts.stickers && transformStickers(message, opts)) changed = true
+		let touched = false
+		if (opts.stickers && transformStickers(message, opts)) touched = true
 
 		if (
 			opts.emojis &&
@@ -359,12 +360,29 @@ export function transformRows(rows: Node[], opts: RenderOptions): boolean {
 					message.embeds = message.embeds.filter(
 						(e: Node) => !replaced.has(emojiId(e?.url) ?? ''),
 					)
-				changed = true
+				touched = true
 			}
+		}
+
+		if (touched) {
+			fixMediaLayout(message)
+			changed = true
 		}
 	}
 
 	return changed
+}
+
+const hasItems = (v: unknown) => Array.isArray(v) && v.length > 0
+
+/**
+ * Discord turns on grid layout for messages with image embeds, and grid layout
+ * draws emojis small. Turns it off once Freemoji removed the last embed.
+ */
+function fixMediaLayout(message: Node) {
+	if (message.useAttachmentGridLayout !== true) return
+	if (hasItems(message.embeds) || hasItems(message.attachments)) return
+	message.useAttachmentGridLayout = false
 }
 
 /** Cheap check before parsing row JSON. */
