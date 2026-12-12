@@ -247,7 +247,13 @@ export function applyModulePatches(cleanup: (...fns: Cleanup[]) => void) {
 				cleanup(
 					instead(mod, name, function (args, original) {
 						const result = original.apply(this, args)
-						return enabled(feature) ? unlocked(result) : result
+						if (!enabled(feature)) return result
+						try {
+							return unlocked(result)
+						} catch (e) {
+							console.error(`[Freemoji] could not unlock ${name}`, e)
+							return result
+						}
 					}),
 				)
 			}),

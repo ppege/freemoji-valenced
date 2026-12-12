@@ -8,7 +8,7 @@ const SUSPECTS =
 
 /** Builds a plain-text report of what got patched and which lock checks exist. */
 export function buildReport(): string {
-	const lines = ['Freemoji 1.4.0 diagnostics', '', '[patched]']
+	const lines = ['Freemoji 1.4.1 diagnostics', '', '[patched]']
 
 	for (const [key, where] of Object.entries(status))
 		lines.push(`${key}: ${where.length ? where.join(' | ') : 'none'}`)

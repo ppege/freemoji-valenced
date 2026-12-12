@@ -245,3 +245,29 @@ test('sticker embeds match by ID even when the query string differs', () => {
 	expect(transformRows(rows, { emojis: false, stickers: true })).toBe(true)
 	expect(rows[0]!.message.content).toEqual([])
 })
+
+test('unlockResult keeps result types so callers can still use them', () => {
+	const { unlockResult } = require('../js/render')
+	const reasons = new Set([2, 4])
+	const unlocked = unlockResult(reasons) as Set<number>
+	expect(unlocked).toBeInstanceOf(Set)
+	expect(unlocked.has(2)).toBe(false)
+	expect(unlockResult(new Map([[1, 2]]))).toBeInstanceOf(Map)
+
+	class Category {
+		isNitroLocked = true
+		label = 'x'
+		describe() {
+			return this.label
+		}
+	}
+	const cat = unlockResult(new Category()) as Category
+	expect(cat.isNitroLocked).toBe(false)
+	expect(cat.describe()).toBe('x')
+
+	// Objects without lock flags come back as the same object
+	const plain = Object.freeze({ id: 1, name: 'pack' })
+	expect(unlockResult(plain)).toBe(plain)
+	expect(unlockResult(3)).toBe(3)
+	expect(unlockResult([1, 2])).toEqual([])
+})

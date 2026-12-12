@@ -256,24 +256,41 @@ export const mayNeedTransform = (json: string) =>
 const LOCK_KEY =
 	/lock|disabled|unavailable|requiresPremium|premiumRequired|nitroOnly/i
 
+const isPlainObject = (v: object) => {
+	const proto = Object.getPrototypeOf(v)
+	return proto === Object.prototype || proto === null
+}
+
 /**
- * Rewrites a lock check result to its unlocked form.
- * Arrays of reasons become empty, lock flags inside objects become false.
+ * Rewrites a lock check result to its unlocked form, keeping its type.
+ *
+ * Sets, Maps and arrays of reasons come back empty but of the same kind.
+ * Lock flags inside objects become false. Copies keep the original prototype,
+ * so methods like `has` still work. Anything else is returned untouched.
  */
 export function unlockResult(value: unknown, depth = 0): unknown {
-	if (depth > 4 || value === null || value === undefined) return value
+	if (depth > 4 || value === null || typeof value !== 'object') return value
+
+	if (value instanceof Set) return new Set()
+	if (value instanceof Map) return new Map()
 	if (Array.isArray(value)) {
 		if (value.every(v => v === null || typeof v !== 'object')) return []
 		return value.map(v => unlockResult(v, depth + 1))
 	}
-	if (typeof value !== 'object') return value
 
-	const out: Record<string, unknown> = {
-		...(value as Record<string, unknown>),
-	}
-	for (const [key, v] of Object.entries(out)) {
+	const entries = Object.entries(value)
+	const touches = entries.some(
+		([k, v]) =>
+			(typeof v === 'boolean' && v && LOCK_KEY.test(k)) ||
+			(v !== null && typeof v === 'object' && isPlainObject(v)),
+	)
+	if (!touches) return value
+
+	const out = Object.assign(Object.create(Object.getPrototypeOf(value)), value)
+	for (const [key, v] of entries) {
 		if (typeof v === 'boolean' && LOCK_KEY.test(key)) out[key] = false
-		else if (v && typeof v === 'object') out[key] = unlockResult(v, depth + 1)
+		else if (v !== null && typeof v === 'object')
+			out[key] = unlockResult(v, depth + 1)
 	}
 	return out
 }
