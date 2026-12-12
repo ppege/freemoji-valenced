@@ -132,7 +132,20 @@ function setup() {
 		isEmojiPremiumLocked: () => true,
 		getEmojiUnavailableReason: () => 2,
 		isEmojiDisabled: () => true,
+		isEmojiCategoryNitroLocked: () => true,
+		getEmojiUnavailableReasons: () => [2, 4],
 	}
+	const StickerCategories = {
+		getStickerCategoriesWithNitroLockState: () => [
+			{ id: 'a', isNitroLocked: true, name: 'pack' },
+		],
+	}
+	modules.StickerCategories = StickerCategories
+	// Frozen like Discord's real premium utils seem to be
+	modules.FrozenPremium = Object.freeze({
+		canUseEmojisEverywhere: () => false,
+		canUseAnimatedEmojis: () => false,
+	})
 	modules.EmojiUtils = EmojiUtils
 
 	// StickerUtils as a default export, the rest as plain namespaces
@@ -145,6 +158,8 @@ function setup() {
 		{ default: StickerUtils },
 		Uploads,
 		{ EmojiUtils },
+		{ default: modules.FrozenPremium },
+		StickerCategories,
 	]
 	;(globalThis as any).valenced = {
 		modules: {
@@ -212,7 +227,9 @@ function setup() {
 	const result: any = new Function(`return ${code}`)()
 	const plugin = result.default
 	const cleanups: Fn[] = []
-	plugin.start({ cleanup: (...f: Fn[]) => cleanups.push(...f) })
+	const api = { cleanup: (...f: Fn[]) => cleanups.push(...f) }
+	plugin.preInit(api)
+	plugin.start(api)
 	return { plugin, cleanups }
 }
 
@@ -416,4 +433,50 @@ test('chat rows: unrelated rows are passed through without parsing', () => {
 	const raw = '{"not":"json array'
 	Chat.updateRows('l', raw)
 	expect(rowCalls[0]).toBe(raw)
+})
+
+test('frozen modules are reported as errors and do not stop other patches', () => {
+	expect(modules.FrozenPremium.canUseEmojisEverywhere()).toBe(false)
+	// The writable premium module and the lock checks still got patched
+	expect(modules.Premium.canUseEmojisEverywhere({ premiumType: 0 })).toBe(true)
+	expect(modules.EmojiUtils.isEmojiPremiumLocked()).toBe(false)
+})
+
+test('category and plural lock checks are unlocked', () => {
+	expect(modules.EmojiUtils.isEmojiCategoryNitroLocked()).toBe(false)
+	expect(modules.EmojiUtils.getEmojiUnavailableReasons()).toEqual([])
+	expect(
+		modules.StickerCategories.getStickerCategoriesWithNitroLockState(),
+	).toEqual([{ id: 'a', isNitroLocked: false, name: 'pack' }])
+	storageCache = { emojis: false, stickers: false }
+	expect(modules.EmojiUtils.getEmojiUnavailableReasons()).toEqual([2, 4])
+	expect(
+		modules.StickerCategories.getStickerCategoriesWithNitroLockState()[0]
+			.isNitroLocked,
+	).toBe(true)
+})
+
+test('chat rows passed as objects are edited in place', () => {
+	const Chat = (globalThis as any).nativeModuleProxy.NativeChatModule
+	const real = {
+		type: 'customEmoji',
+		id: '1',
+		src: 'https://cdn.discordapp.com/emojis/1.webp?size=44',
+	}
+	const link = {
+		type: 'link',
+		target: 'https://cdn.discordapp.com/emojis/3.gif?size=48',
+		content: [{ type: 'text', content: 'x' }],
+	}
+	const rows = [
+		{ type: 1, message: { content: [real] } },
+		{ type: 1, message: { content: [link] } },
+	]
+	Chat.updateRows('l', rows)
+	const received: any = rowCalls[0]
+	expect(received[1].message.content[0]).toMatchObject({
+		type: 'customEmoji',
+		id: '3',
+	})
+	expect(received[1].message.content[0].src).toContain('/emojis/3.gif')
 })

@@ -195,3 +195,53 @@ test('rows without messages or content are skipped', () => {
 		true,
 	)
 })
+
+test('templates are found by URL even with other field names', () => {
+	const node = {
+		type: 'CustomEmojiNode',
+		emojiId: '1',
+		url: 'https://cdn.discordapp.com/emojis/1.webp?size=44',
+		staticUrl: 'https://cdn.discordapp.com/emojis/1.webp?size=44',
+	}
+	const t = findEmojiTemplate([
+		{ message: { content: [{ type: 'paragraph', content: [node] }] } },
+	])
+	expect(t).toEqual(node)
+	const link = {
+		type: 'link',
+		url: 'https://cdn.discordapp.com/emojis/9.gif?size=48',
+		content: [],
+	}
+	const rows = [{ message: { content: [link] } }]
+	transformRows(rows, { emojis: true, stickers: false, template: t })
+	expect(rows[0]!.message.content[0]).toMatchObject({
+		emojiId: '9',
+		url: 'https://cdn.discordapp.com/emojis/9.gif?size=44',
+		staticUrl: 'https://cdn.discordapp.com/emojis/9.webp?size=44',
+	})
+})
+
+test('sticker embeds match by ID even when the query string differs', () => {
+	const rows = [
+		{
+			message: {
+				content: [
+					{
+						type: 'link',
+						target:
+							'https://media.discordapp.net/stickers/5.png?size=160&quality=lossless',
+						content: [],
+					},
+				],
+				embeds: [
+					{
+						url: 'https://media.discordapp.net/stickers/5.png?quality=lossless&size=160',
+						image: { width: 160, height: 160 },
+					},
+				],
+			},
+		},
+	]
+	expect(transformRows(rows, { emojis: false, stickers: true })).toBe(true)
+	expect(rows[0]!.message.content).toEqual([])
+})

@@ -2,10 +2,16 @@ import { ToastActionCreators } from '@valenced/discord/actions'
 import { Stores } from '@valenced/discord/flux'
 import { before, instead } from '@valenced/patcher'
 import { appendLinks, formatLink, rewriteEmojis, stickerUrl } from './convert'
-import { onContainers } from './find'
-import { findEmojiTemplate, mayNeedTransform, transformRows } from './render'
+import { watchContainers } from './find'
+import {
+	findEmojiTemplate,
+	mayNeedTransform,
+	transformRows,
+	unlockResult,
+} from './render'
 import { getStorage, settings } from './storage'
 import type { EmojiRef, StickerRef } from './convert'
+import type { Watch } from './find'
 
 type Fn = (...args: any[]) => any
 type Cleanup = () => unknown
@@ -19,6 +25,8 @@ export const status = {
 	sendStickers: [] as string[],
 	uploads: [] as string[],
 	rows: [] as string[],
+	/** Patches that threw, such as writes to frozen objects. */
+	errors: [] as string[],
 }
 
 /// ORIGINAL CHECKS
@@ -166,30 +174,63 @@ function processMessageStickers(channelId: string, message: any, options: any) {
 
 /// PATCHES
 
-/** Emoji lock checks known from Discord's shared code, with their unlocked return value. */
-const emojiLockChecks: [name: string, unlocked: unknown][] = [
-	['isEmojiPremiumLocked', false],
-	['getEmojiUnavailableReason', null],
-	['isEmojiDisabled', false],
-	['isEmojiFilteredOrLocked', false],
+type Feature = 'emojis' | 'stickers'
+
+/**
+ * Lock checks the picker uses, with what an unlocked answer looks like.
+ * `unlockResult` rewrites lock flags inside objects and arrays the check returns.
+ */
+const lockChecks: [
+	name: string,
+	feature: Feature,
+	unlocked: (original: unknown) => unknown,
+][] = [
+	['isEmojiPremiumLocked', 'emojis', () => false],
+	['isEmojiCategoryNitroLocked', 'emojis', () => false],
+	['isEmojiFilteredOrLocked', 'emojis', () => false],
+	['isEmojiDisabled', 'emojis', () => false],
+	['getEmojiUnavailableReason', 'emojis', () => null],
+	['getEmojiUnavailableReasons', 'emojis', unlockResult],
+	['isStickerCategoryNitroLocked', 'stickers', () => false],
+	['getStickerCategoriesWithNitroLockState', 'stickers', unlockResult],
 ]
 
-export function applyPatches(cleanup: (...fns: Cleanup[]) => void) {
-	const enabled = (key: 'emojis' | 'stickers') => settings()[key]
+/**
+ * Patches Discord modules as they load. Runs in `preInit`, so modules that copy
+ * these functions when they load get the patched versions.
+ */
+export function applyModulePatches(cleanup: (...fns: Cleanup[]) => void) {
+	const enabled = (key: Feature) => settings()[key]
 
-	const allow = (key: 'emojis' | 'stickers') =>
+	const allow = (key: Feature) =>
 		function (this: unknown, args: any[], original: Fn) {
 			return enabled(key) || original.apply(this, args)
 		}
 
-	// Premium checks: let the picker and autocomplete offer every emoji and sticker
-	cleanup(
-		onContainers(
+	const watch = (
+		props: string[],
+		list: string[],
+		onMatch: (mod: any, where: string) => void,
+	): Watch => ({
+		props,
+		onMatch: (mod, where) => {
+			onMatch(mod, where)
+			list.push(where)
+		},
+		onError: (where, e) => {
+			status.errors.push(`${props.join('+')} at ${where}: ${String(e)}`)
+			console.error('[Freemoji] patch failed', where, e)
+		},
+	})
+
+	const watches: Watch[] = [
+		// Premium checks. Often frozen, so the lock checks below cover the picker too.
+		watch(
 			['canUseEmojisEverywhere', 'canUseAnimatedEmojis'],
-			(mod, where) => {
+			status.premiumChecks,
+			mod => {
 				realCanUseEmojisEverywhere ??= mod.canUseEmojisEverywhere
 				realCanUseAnimatedEmojis ??= mod.canUseAnimatedEmojis
-
 				cleanup(
 					instead(mod, 'canUseEmojisEverywhere', allow('emojis')),
 					instead(mod, 'canUseAnimatedEmojis', allow('emojis')),
@@ -198,28 +239,22 @@ export function applyPatches(cleanup: (...fns: Cleanup[]) => void) {
 					cleanup(
 						instead(mod, 'canUseCustomStickersEverywhere', allow('stickers')),
 					)
-
-				status.premiumChecks.push(where)
 			},
 		),
-	)
 
-	// Emoji lock checks: the picker may ask these directly instead of the premium checks
-	for (const [name, unlocked] of emojiLockChecks)
-		cleanup(
-			onContainers([name], (mod, where) => {
+		...lockChecks.map(([name, feature, unlocked]) =>
+			watch([name], status.emojiLocks, mod => {
 				cleanup(
 					instead(mod, name, function (args, original) {
-						return enabled('emojis') ? unlocked : original.apply(this, args)
+						const result = original.apply(this, args)
+						return enabled(feature) ? unlocked(result) : result
 					}),
 				)
-				status.emojiLocks.push(`${name} ${where}`)
 			}),
-		)
+		),
 
-	// Sticker checks: make locked stickers tappable in the picker
-	cleanup(
-		onContainers(['getStickerSendability'], (mod, where) => {
+		// Sticker sendability: make locked stickers tappable
+		watch(['getStickerSendability'], status.stickerChecks, mod => {
 			realGetStickerSendability ??= mod.getStickerSendability
 			if (typeof mod.isSendableSticker === 'function')
 				realIsSendableSticker ??= mod.isSendableSticker
@@ -232,14 +267,10 @@ export function applyPatches(cleanup: (...fns: Cleanup[]) => void) {
 			)
 			if (typeof mod.isSendableSticker === 'function')
 				cleanup(instead(mod, 'isSendableSticker', allow('stickers')))
-
-			status.stickerChecks.push(where)
 		}),
-	)
 
-	// Message sending: rewrite content before it leaves the client
-	cleanup(
-		onContainers(['sendMessage', 'receiveMessage'], (Messages, where) => {
+		// Message sending: rewrite content before it leaves the client
+		watch(['sendMessage', 'receiveMessage'], status.messages, Messages => {
 			cleanup(
 				// sendMessage(channelId, message, waitForChannelReady?, options?)
 				before(Messages, 'sendMessage', args => {
@@ -287,16 +318,12 @@ export function applyPatches(cleanup: (...fns: Cleanup[]) => void) {
 						)
 					}),
 				)
-				status.sendStickers.push(where)
+				status.sendStickers.push('sendStickers')
 			}
-
-			status.messages.push(where)
 		}),
-	)
 
-	// Messages sent with attachments go through the uploader instead
-	cleanup(
-		onContainers(['uploadLocalFiles'], (Uploads, where) => {
+		// Messages sent with attachments go through the uploader instead
+		watch(['uploadLocalFiles'], status.uploads, Uploads => {
 			cleanup(
 				before(Uploads, 'uploadLocalFiles', args => {
 					const opts = args[0]
@@ -304,11 +331,10 @@ export function applyPatches(cleanup: (...fns: Cleanup[]) => void) {
 					return args
 				}),
 			)
-			status.uploads.push(where)
 		}),
-	)
+	]
 
-	patchChatRows(cleanup)
+	cleanup(watchContainers(watches))
 
 	cleanup(() => {
 		for (const list of Object.values(status)) list.length = 0
@@ -318,6 +344,9 @@ export function applyPatches(cleanup: (...fns: Cleanup[]) => void) {
 }
 
 /// CHAT RENDERING
+
+/** Shape of the last `updateRows` call with Freemoji content, for diagnostics. */
+export const rowSample = { value: '' }
 
 function getChatModule(): Record<string, Fn> | undefined {
 	for (const name of ['NativeChatModule', 'DCDChatManager']) {
@@ -329,7 +358,26 @@ function getChatModule(): Record<string, Fn> | undefined {
 	}
 }
 
-function patchChatRows(cleanup: (...fns: Cleanup[]) => void) {
+/** Describes call arguments without dumping whole chats. */
+function describeArgs(args: unknown[]): string {
+	return args
+		.map((a, i) => {
+			if (typeof a === 'string') return `[${i}] string(${a.length})`
+			if (Array.isArray(a)) return `[${i}] array(${a.length})`
+			return `[${i}] ${a === null ? 'null' : typeof a}`
+		})
+		.join(' ')
+}
+
+/** Cuts a row down to the parts that matter for Freemoji. */
+function sampleRow(rows: any[]): string {
+	const hit = rows.find(r => mayNeedTransform(JSON.stringify(r ?? null)))
+	if (!hit) return ''
+	const text = JSON.stringify(hit)
+	return text.length > 4000 ? `${text.slice(0, 4000)}...` : text
+}
+
+export function patchChatRows(cleanup: (...fns: Cleanup[]) => void) {
 	const Chat = getChatModule()
 	if (!Chat) return
 
@@ -337,16 +385,35 @@ function patchChatRows(cleanup: (...fns: Cleanup[]) => void) {
 	let liveTemplate: unknown
 
 	cleanup(
-		// updateRows(listId, rowsJson)
 		before(Chat, 'updateRows', args => {
 			const s = settings()
-			const json = args[1]
-			if (!s.render || typeof json !== 'string' || !mayNeedTransform(json))
-				return args
+			if (!s.render) return args
+
+			// Older builds pass (listId, json). Newer ones may pass objects.
+			const index = args.findIndex(
+				a => typeof a === 'string' && (a.startsWith('[') || a.startsWith('{')),
+			)
+			const objIndex =
+				index === -1
+					? args.findIndex(a => a !== null && typeof a === 'object')
+					: -1
+			const at = index !== -1 ? index : objIndex
+			if (at === -1) return args
 
 			try {
-				const rows = JSON.parse(json)
-				if (!Array.isArray(rows)) return args
+				const raw = args[at]
+				if (typeof raw === 'string' && !mayNeedTransform(raw)) return args
+
+				const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw
+				const rows: any[] | undefined = Array.isArray(parsed)
+					? parsed
+					: Array.isArray(parsed?.rows)
+						? parsed.rows
+						: undefined
+				if (!rows) return args
+
+				const sample = sampleRow(rows)
+				if (sample) rowSample.value = `${describeArgs(args)}\n${sample}`
 
 				if (!liveTemplate) {
 					liveTemplate = findEmojiTemplate(rows)
@@ -359,9 +426,10 @@ function patchChatRows(cleanup: (...fns: Cleanup[]) => void) {
 						emojis: s.emojis,
 						stickers: s.stickers,
 						template,
-					})
+					}) &&
+					typeof raw === 'string'
 				)
-					args[1] = JSON.stringify(rows)
+					args[at] = JSON.stringify(parsed)
 			} catch (e) {
 				console.error('[Freemoji] row transform failed', e)
 			}

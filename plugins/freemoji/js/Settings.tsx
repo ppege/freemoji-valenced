@@ -29,12 +29,13 @@ const previewEmoji = {
 
 const statusRows: [keyof typeof status, string][] = [
 	['premiumChecks', 'Nitro checks'],
-	['emojiLocks', 'Emoji lock checks'],
+	['emojiLocks', 'Lock checks'],
 	['stickerChecks', 'Sticker picker unlock'],
 	['messages', 'Message sending'],
 	['sendStickers', 'Sticker sending'],
 	['uploads', 'Messages with attachments'],
 	['rows', 'Chat rendering'],
+	['errors', 'Errors'],
 ]
 
 export default function Settings() {
@@ -133,9 +134,11 @@ export default function Settings() {
 							trailing={
 								<TableRow.TrailingText
 									text={
-										status[key].length
-											? `Active (${status[key].length})`
-											: 'Not found'
+										key === 'errors'
+											? String(status.errors.length || 'None')
+											: status[key].length
+												? `Active (${status[key].length})`
+												: 'Not found'
 									}
 								/>
 							}

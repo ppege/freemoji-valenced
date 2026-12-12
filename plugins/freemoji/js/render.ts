@@ -2,17 +2,18 @@
  * Turns Freemoji links back into emojis and sticker-sized images when Discord renders chat rows.
  * Like FakeNitro, this only changes what plugin users see. Others still see links.
  *
- * Pure functions over the row JSON that Discord sends to `NativeChatModule.updateRows`.
+ * Pure functions over the rows Discord sends to `NativeChatModule.updateRows`.
+ * Field names vary between Discord versions, so matching goes by URLs and IDs.
  */
 
 type Node = any
 
 /** Matches Discord CDN emoji URLs. Groups: id, extension. */
 const EMOJI_URL =
-	/^https:\/\/(?:cdn|media)\.discordapp\.(?:com|net)\/emojis\/(\d+)\.(webp|png|gif)/
+	/^https:\/\/(?:cdn|media)\.discordapp\.(?:com|net)\/emojis\/(\d+)\.(webp|png|gif|avif)/
 /** Matches Discord sticker URLs. Group: id. */
 const STICKER_URL =
-	/^https:\/\/(?:cdn|media)\.discordapp\.(?:com|net)\/stickers\/(\d+)\.(?:png|gif|webp)/
+	/^https:\/\/(?:cdn|media)\.discordapp\.(?:com|net)\/stickers\/(\d+)\.(?:png|gif|webp|avif)/
 
 /** On-screen size of a real sticker, in dp. */
 export const STICKER_DISPLAY = 160
@@ -22,25 +23,40 @@ export const STICKER_SOURCE = 320
 export interface RenderOptions {
 	emojis: boolean
 	stickers: boolean
-	/** A real `customEmoji` node from Discord, cloned for fake emojis. */
+	/** A real custom emoji node from Discord, cloned for fake emojis. */
 	template?: Node
 }
+
+const emojiId = (url: unknown) =>
+	typeof url === 'string' ? url.match(EMOJI_URL)?.[1] : undefined
+const stickerId = (url: unknown) =>
+	typeof url === 'string' ? url.match(STICKER_URL)?.[1] : undefined
 
 const isWhitespaceText = (n: Node) =>
 	n?.type === 'text' && typeof n.content === 'string' && !n.content.trim()
 
-/** Finds the first real `customEmoji` node in some rows, to use as a template. */
+/** Link target of a content node, under whichever key this Discord version uses. */
+function linkTarget(n: Node): string | undefined {
+	if (n?.type !== 'link') return undefined
+	if (typeof n.target === 'string') return n.target
+	if (typeof n.url === 'string') return n.url
+	return undefined
+}
+
+/** True for a custom emoji node: an emoji-ish type holding an emoji CDN URL. */
+const isCustomEmojiNode = (n: Node) =>
+	typeof n?.type === 'string' &&
+	/emoji/i.test(n.type) &&
+	Object.values(n).some(v => typeof v === 'string' && EMOJI_URL.test(v))
+
+/** Finds the first real custom emoji node in some rows, to use as a template. */
 export function findEmojiTemplate(rows: Node[]): Node | undefined {
 	let found: Node
 	const walk = (nodes: unknown) => {
 		if (!Array.isArray(nodes) || found) return
 		for (const n of nodes) {
 			if (found) return
-			if (
-				n?.type === 'customEmoji' &&
-				typeof n.src === 'string' &&
-				EMOJI_URL.test(n.src)
-			) {
+			if (isCustomEmojiNode(n)) {
 				found = n
 				return
 			}
@@ -63,13 +79,17 @@ function emojiNode(
 	name: string,
 ): Node {
 	const node = JSON.parse(JSON.stringify(template))
-	node.id = id
-	node.alt = `:${name}:`
-	if (typeof node.src === 'string')
-		node.src = swapEmojiUrl(node.src, id, animated ? 'gif' : 'webp')
-	if (typeof node.frozenSrc === 'string')
-		node.frozenSrc = swapEmojiUrl(node.frozenSrc, id, 'webp')
+	if ('id' in node) node.id = id
+	if ('emojiId' in node) node.emojiId = id
+	if ('alt' in node) node.alt = `:${name}:`
+	if ('name' in node) node.name = name
 	if ('animated' in node) node.animated = animated
+	for (const [key, value] of Object.entries(node)) {
+		if (typeof value !== 'string' || !EMOJI_URL.test(value)) continue
+		// Frozen sources are the still frame of animated emojis
+		const ext = animated && !/frozen|static/i.test(key) ? 'gif' : 'webp'
+		node[key] = swapEmojiUrl(value, id, ext)
+	}
 	return node
 }
 
@@ -80,26 +100,24 @@ const linkText = (n: Node): string =>
 				.join('')
 		: ''
 
-/** Replaces emoji link nodes with emoji nodes. Returns the URLs it replaced. */
+/** Replaces emoji link nodes with emoji nodes. Records the replaced emoji IDs. */
 function transformEmojiLinks(
 	nodes: Node[],
 	template: Node,
 	replaced: Set<string>,
 ): Node[] {
 	return nodes.map(n => {
-		if (n?.type === 'link' && typeof n.target === 'string') {
-			const m = n.target.match(EMOJI_URL)
-			if (m) {
-				replaced.add(n.target)
-				const params = n.target.split('?')[1] ?? ''
-				const text = linkText(n)
-				const name =
-					new URLSearchParams(params).get('name') ??
-					(text && !text.startsWith('http')
-						? text.replace(/^:|:$/g, '')
-						: 'emoji')
-				return emojiNode(template, m[1], m[2] === 'gif', name)
-			}
+		const target = linkTarget(n)
+		const m = target?.match(EMOJI_URL)
+		if (target && m) {
+			replaced.add(m[1]!)
+			const text = linkText(n)
+			const name =
+				new URLSearchParams(target.split('?')[1] ?? '').get('name') ??
+				(text && !text.startsWith('http')
+					? text.replace(/^:|:$/g, '')
+					: 'emoji')
+			return emojiNode(template, m[1]!, m[2] === 'gif', name)
 		}
 		if (Array.isArray(n?.content))
 			n.content = transformEmojiLinks(n.content, template, replaced)
@@ -107,24 +125,22 @@ function transformEmojiLinks(
 	})
 }
 
+const isEmojiLike = (n: Node) => n?.type === 'emoji' || isCustomEmojiNode(n)
+
 /** Marks emojis jumbo when a message is only emojis, matching Discord's own rule. */
 function applyJumbo(nodes: Node[]) {
 	const flat =
 		nodes.length === 1 &&
-		Array.isArray(nodes[0]?.content) &&
-		nodes[0].type === 'paragraph'
+		nodes[0]?.type === 'paragraph' &&
+		Array.isArray(nodes[0].content)
 			? nodes[0].content
 			: nodes
-	const emojis = flat.filter(
-		(n: Node) => n?.type === 'customEmoji' || n?.type === 'emoji',
-	)
+	const emojis = flat.filter(isEmojiLike)
 	const onlyEmojis = flat.every(
-		(n: Node) =>
-			n?.type === 'customEmoji' || n?.type === 'emoji' || isWhitespaceText(n),
+		(n: Node) => isEmojiLike(n) || isWhitespaceText(n),
 	)
 	if (!onlyEmojis || !emojis.length || emojis.length > 30) return
-	for (const e of emojis)
-		if ('jumboable' in e || e.type === 'customEmoji') e.jumboable = true
+	for (const e of emojis) e.jumboable = true
 }
 
 /** Collects sticker link URLs if the message is only sticker links. */
@@ -133,12 +149,9 @@ function stickerOnlyLinks(nodes: Node[]): string[] | null {
 	const ok = (list: Node[]): boolean =>
 		list.every(n => {
 			if (isWhitespaceText(n)) return true
-			if (
-				n?.type === 'link' &&
-				typeof n.target === 'string' &&
-				STICKER_URL.test(n.target)
-			) {
-				links.push(n.target)
+			const target = linkTarget(n)
+			if (target && STICKER_URL.test(target)) {
+				links.push(target)
 				return true
 			}
 			if (n?.type === 'paragraph' && Array.isArray(n.content))
@@ -194,14 +207,14 @@ export function transformRows(rows: Node[], opts: RenderOptions): boolean {
 			? message.embeds
 			: undefined
 
-		if (opts.stickers && content) {
+		if (opts.stickers && content && embeds) {
 			const links = stickerOnlyLinks(content)
-			if (links && embeds) {
-				const stickerEmbeds = embeds.filter(
-					e => typeof e?.url === 'string' && links.includes(e.url),
-				)
+			if (links) {
+				// Match by sticker ID, since Discord may reorder or re-encode the query string
+				const ids = new Set(links.map(stickerId))
+				const stickerEmbeds = embeds.filter(e => ids.has(stickerId(e?.url)))
 				// Only hide the link text when its image embed is there to show instead
-				if (stickerEmbeds.length === links.length) {
+				if (stickerEmbeds.length >= ids.size) {
 					for (const e of stickerEmbeds) fitStickerEmbed(e)
 					message.content = []
 					changed = true
@@ -225,7 +238,7 @@ export function transformRows(rows: Node[], opts: RenderOptions): boolean {
 				applyJumbo(message.content)
 				if (embeds)
 					message.embeds = embeds.filter(
-						e => !(typeof e?.url === 'string' && replaced.has(e.url)),
+						e => !replaced.has(emojiId(e?.url) ?? ''),
 					)
 				changed = true
 			}
@@ -237,7 +250,30 @@ export function transformRows(rows: Node[], opts: RenderOptions): boolean {
 
 /** Cheap check before parsing row JSON. */
 export const mayNeedTransform = (json: string) =>
-	json.includes('discordapp.com/emojis/') ||
-	json.includes('discordapp.net/emojis/') ||
-	json.includes('/stickers/') ||
-	json.includes('"customEmoji"')
+	json.includes('/emojis/') || json.includes('/stickers/')
+
+/** Lock-like flag names inside results of picker lock checks. */
+const LOCK_KEY =
+	/lock|disabled|unavailable|requiresPremium|premiumRequired|nitroOnly/i
+
+/**
+ * Rewrites a lock check result to its unlocked form.
+ * Arrays of reasons become empty, lock flags inside objects become false.
+ */
+export function unlockResult(value: unknown, depth = 0): unknown {
+	if (depth > 4 || value === null || value === undefined) return value
+	if (Array.isArray(value)) {
+		if (value.every(v => v === null || typeof v !== 'object')) return []
+		return value.map(v => unlockResult(v, depth + 1))
+	}
+	if (typeof value !== 'object') return value
+
+	const out: Record<string, unknown> = {
+		...(value as Record<string, unknown>),
+	}
+	for (const [key, v] of Object.entries(out)) {
+		if (typeof v === 'boolean' && LOCK_KEY.test(key)) out[key] = false
+		else if (v && typeof v === 'object') out[key] = unlockResult(v, depth + 1)
+	}
+	return out
+}

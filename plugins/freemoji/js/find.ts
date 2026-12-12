@@ -91,32 +91,47 @@ const hasAll = (obj: AnyObject, props: readonly string[]) =>
 export const findContainers = (exports: unknown, props: readonly string[]) =>
 	listObjects(exports).filter(c => hasAll(c.obj, props))
 
-const withNestedProps = createFilterGenerator<[props: readonly string[]]>(
-	([props], _id, exports) => findContainers(exports, props).length > 0,
-	([props]) => `freemoji.nested2(${props.join(',')})`,
-	FilterScopes.Initialized,
-)
+export interface Watch {
+	props: readonly string[]
+	/** Gets each matching object once, with where it lives. */
+	onMatch: (container: any, where: string) => void
+	/** Gets errors thrown by `onMatch`, such as writes to frozen objects. */
+	onError: (where: string, error: unknown) => void
+}
 
 /**
- * Calls `callback` once for every object holding all `props`, in current and future modules.
+ * Watches current and future modules for objects matching any watch.
+ * One filter covers all watches, so each module is walked once.
  * Returns an unsubscribe function.
  */
-export function onContainers(
-	props: readonly string[],
-	callback: (container: any, where: string) => void,
-) {
-	const seen = new WeakSet<AnyObject>()
+export function watchContainers(watches: readonly Watch[]) {
+	const seen = watches.map(() => new WeakSet<AnyObject>())
 
-	return getModules(withNestedProps(props), (exports, id) => {
-		for (const { obj, path } of findContainers(exports, props)) {
-			if (seen.has(obj)) continue
-			seen.add(obj)
-			try {
-				callback(obj, `#${id} ${path}`)
-			} catch (e) {
-				console.error(`[Freemoji] failed to patch ${props.join(',')}`, e)
+	const matches = (exports: unknown) => {
+		const objects = listObjects(exports)
+		return watches.some(w => objects.some(c => hasAll(c.obj, w.props)))
+	}
+
+	const filter = createFilterGenerator<[]>(
+		(_args, _id, exports) => matches(exports),
+		() => `freemoji.watch(${watches.map(w => w.props.join('+')).join(',')})`,
+		FilterScopes.Initialized,
+	)
+
+	return getModules(filter(), (exports, id) => {
+		const objects = listObjects(exports)
+		watches.forEach((w, i) => {
+			for (const { obj, path } of objects) {
+				if (!hasAll(obj, w.props) || seen[i]!.has(obj)) continue
+				seen[i]!.add(obj)
+				const where = `#${id} ${path}`
+				try {
+					w.onMatch(obj, where)
+				} catch (e) {
+					w.onError(where, e)
+				}
 			}
-		}
+		})
 	})
 }
 
