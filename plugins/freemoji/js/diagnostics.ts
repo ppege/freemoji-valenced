@@ -8,7 +8,7 @@ const SUSPECTS =
 
 /** Builds a plain-text report of what got patched and which lock checks exist. */
 export function buildReport(): string {
-	const lines = ['Freemoji 1.4.2 diagnostics', '', '[patched]']
+	const lines = ['Freemoji 1.5.0 diagnostics', '', '[patched]']
 
 	for (const [key, where] of Object.entries(status))
 		lines.push(`${key}: ${where.length ? where.join(' | ') : 'none'}`)
@@ -28,7 +28,8 @@ export function buildReport(): string {
 		['fakeEmoji', 'Freemoji emoji message, before'],
 		['fakeEmojiAfter', 'Freemoji emoji message, after'],
 		['realSticker', 'real sticker message'],
-		['fakeSticker', 'Freemoji sticker message'],
+		['fakeSticker', 'Freemoji sticker message, before'],
+		['fakeStickerAfter', 'Freemoji sticker message, after'],
 	] as const)
 		lines.push(`${label}: ${rowSamples[key] ?? 'none seen yet'}`)
 

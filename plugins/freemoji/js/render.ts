@@ -1,9 +1,14 @@
 /**
- * Turns Freemoji links back into emojis and sticker-sized images when Discord renders chat rows.
+ * Turns Freemoji links back into real emojis and stickers when Discord renders chat rows.
  * Like FakeNitro, this only changes what plugin users see. Others still see links.
  *
  * Pure functions over the rows Discord sends to `NativeChatModule.updateRows`.
- * Field names vary between Discord versions, so matching goes by URLs and IDs.
+ * Shapes follow real rows from Discord 352 for Android:
+ *
+ * - Emoji: `{ type: 'customEmoji', id, alt, src, frozenSrc, jumboable }`, where `src` is
+ *   `.../emojis/ID.webp?size=N` plus `&animated=true` for animated ones.
+ * - Sticker: entries in `message.stickers`, such as
+ *   `{ id, name, format_type, asset, url, width: 160, height: 160, renderMode, ... }`.
  */
 
 type Node = any
@@ -11,26 +16,42 @@ type Node = any
 /** Matches Discord CDN emoji URLs. Groups: id, extension. */
 const EMOJI_URL =
 	/^https:\/\/(?:cdn|media)\.discordapp\.(?:com|net)\/emojis\/(\d+)\.(webp|png|gif|avif)/
-/** Matches Discord sticker URLs. Group: id. */
+/** Matches Discord sticker URLs. Groups: id, extension. */
 const STICKER_URL =
-	/^https:\/\/(?:cdn|media)\.discordapp\.(?:com|net)\/stickers\/(\d+)\.(?:png|gif|webp|avif)/
+	/^https:\/\/(?:cdn|media)\.discordapp\.(?:com|net)\/stickers\/(\d+)\.(png|gif|webp|avif)/
 
 /** On-screen size of a real sticker, in dp. */
 export const STICKER_DISPLAY = 160
-/** Pixel size requested for sharp stickers on high-density screens. */
+/** Pixel size Discord itself loads stickers at. */
 export const STICKER_SOURCE = 320
+
+/** Emoji image sizes Discord uses, learned from real rows. */
+export interface EmojiSizes {
+	inline: number
+	jumbo: number
+}
+
+export const defaultEmojiSizes: EmojiSizes = { inline: 64, jumbo: 160 }
+
+export interface StickerInfo {
+	name?: string
+	format_type?: number
+}
 
 export interface RenderOptions {
 	emojis: boolean
 	stickers: boolean
 	/** A real custom emoji node from Discord, cloned for fake emojis. */
 	template?: Node
+	/** A real sticker entry from Discord, cloned for fake stickers. */
+	stickerTemplate?: Node
+	sizes?: EmojiSizes
+	/** Looks up a sticker's name and format, such as from StickersStore. */
+	lookupSticker?: (id: string) => StickerInfo | undefined
 }
 
 const emojiId = (url: unknown) =>
 	typeof url === 'string' ? url.match(EMOJI_URL)?.[1] : undefined
-const stickerId = (url: unknown) =>
-	typeof url === 'string' ? url.match(STICKER_URL)?.[1] : undefined
 
 const isWhitespaceText = (n: Node) =>
 	n?.type === 'text' && typeof n.content === 'string' && !n.content.trim()
@@ -49,46 +70,85 @@ const isCustomEmojiNode = (n: Node) =>
 	/emoji/i.test(n.type) &&
 	Object.values(n).some(v => typeof v === 'string' && EMOJI_URL.test(v))
 
+const sizeOf = (url: unknown) => {
+	if (typeof url !== 'string') return undefined
+	const size = Number(new URLSearchParams(url.split('?')[1] ?? '').get('size'))
+	return size > 0 ? size : undefined
+}
+
+function walkNodes(nodes: unknown, visit: (n: Node) => void) {
+	if (!Array.isArray(nodes)) return
+	for (const n of nodes) {
+		visit(n)
+		walkNodes(n?.content, visit)
+		walkNodes(n?.items, visit)
+	}
+}
+
 /** Finds the first real custom emoji node in some rows, to use as a template. */
 export function findEmojiTemplate(rows: Node[]): Node | undefined {
 	let found: Node
-	const walk = (nodes: unknown) => {
-		if (!Array.isArray(nodes) || found) return
-		for (const n of nodes) {
-			if (found) return
-			if (isCustomEmojiNode(n)) {
-				found = n
-				return
-			}
-			walk(n?.content)
-			walk(n?.items)
-		}
-	}
-	for (const row of rows) walk(row?.message?.content)
+	for (const row of rows)
+		walkNodes(row?.message?.content, n => {
+			if (!found && isCustomEmojiNode(n)) found = n
+		})
 	return found ? JSON.parse(JSON.stringify(found)) : undefined
 }
 
-/** Swaps the emoji ID and extension in a template URL, keeping its query string. */
-const swapEmojiUrl = (url: string, id: string, ext: string) =>
-	url.replace(/\/emojis\/\d+\.\w+/, `/emojis/${id}.${ext}`)
+/** Learns the inline and jumbo emoji image sizes from real emoji nodes. */
+export function learnEmojiSizes(rows: Node[], sizes: EmojiSizes): boolean {
+	let changed = false
+	for (const row of rows)
+		walkNodes(row?.message?.content, n => {
+			if (!isCustomEmojiNode(n)) return
+			const size = sizeOf(n.src)
+			if (!size) return
+			const key = n.jumboable ? 'jumbo' : 'inline'
+			if (sizes[key] !== size) {
+				sizes[key] = size
+				changed = true
+			}
+		})
+	return changed
+}
+
+/** Finds a real sticker entry in some rows, to use as a template. */
+export function findStickerTemplate(rows: Node[]): Node | undefined {
+	for (const row of rows) {
+		const stickers = row?.message?.stickers
+		if (!Array.isArray(stickers)) continue
+		const real = stickers.find(
+			s => typeof s?.url === 'string' && STICKER_URL.test(s.url),
+		)
+		if (real) return JSON.parse(JSON.stringify(real))
+	}
+	return undefined
+}
+
+/** Builds an emoji image URL the way Discord does: always webp, animation as a flag. */
+function emojiUrl(id: string, size: number, animated: boolean) {
+	return `https://cdn.discordapp.com/emojis/${id}.webp?size=${size}${animated ? '&animated=true' : ''}`
+}
 
 function emojiNode(
 	template: Node,
 	id: string,
 	animated: boolean,
 	name: string,
+	size: number,
 ): Node {
 	const node = JSON.parse(JSON.stringify(template))
 	if ('id' in node) node.id = id
 	if ('emojiId' in node) node.emojiId = id
-	if ('alt' in node) node.alt = `:${name}:`
+	if ('alt' in node) node.alt = name
 	if ('name' in node) node.name = name
 	if ('animated' in node) node.animated = animated
+	if ('jumboable' in node) node.jumboable = false
 	for (const [key, value] of Object.entries(node)) {
 		if (typeof value !== 'string' || !EMOJI_URL.test(value)) continue
 		// Frozen sources are the still frame of animated emojis
-		const ext = animated && !/frozen|static/i.test(key) ? 'gif' : 'webp'
-		node[key] = swapEmojiUrl(value, id, ext)
+		const still = /frozen|static/i.test(key)
+		node[key] = emojiUrl(id, size, animated && !still)
 	}
 	return node
 }
@@ -100,10 +160,21 @@ const linkText = (n: Node): string =>
 				.join('')
 		: ''
 
+/** Reads an emoji or sticker name from a link's `name` param or its masked text. */
+function nameFromLink(n: Node, target: string): string | undefined {
+	const fromParam = new URLSearchParams(target.split('?')[1] ?? '').get('name')
+	if (fromParam) return fromParam
+	const text = linkText(n).trim()
+	return text && !text.startsWith('http')
+		? text.replace(/^:|:$/g, '')
+		: undefined
+}
+
 /** Replaces emoji link nodes with emoji nodes. Records the replaced emoji IDs. */
 function transformEmojiLinks(
 	nodes: Node[],
 	template: Node,
+	sizes: EmojiSizes,
 	replaced: Set<string>,
 ): Node[] {
 	return nodes.map(n => {
@@ -111,24 +182,23 @@ function transformEmojiLinks(
 		const m = target?.match(EMOJI_URL)
 		if (target && m) {
 			replaced.add(m[1]!)
-			const text = linkText(n)
-			const name =
-				new URLSearchParams(target.split('?')[1] ?? '').get('name') ??
-				(text && !text.startsWith('http')
-					? text.replace(/^:|:$/g, '')
-					: 'emoji')
-			return emojiNode(template, m[1]!, m[2] === 'gif', name)
+			const animated =
+				m[2] === 'gif' ||
+				new URLSearchParams(target.split('?')[1] ?? '').get('animated') ===
+					'true'
+			const name = nameFromLink(n, target) ?? 'emoji'
+			return emojiNode(template, m[1]!, animated, name, sizes.inline)
 		}
 		if (Array.isArray(n?.content))
-			n.content = transformEmojiLinks(n.content, template, replaced)
+			n.content = transformEmojiLinks(n.content, template, sizes, replaced)
 		return n
 	})
 }
 
 const isEmojiLike = (n: Node) => n?.type === 'emoji' || isCustomEmojiNode(n)
 
-/** Marks emojis jumbo when a message is only emojis, matching Discord's own rule. */
-function applyJumbo(nodes: Node[]) {
+/** Makes emojis jumbo when a message is only emojis, matching Discord's own rule. */
+function applyJumbo(nodes: Node[], fakeIds: Set<string>, sizes: EmojiSizes) {
 	const flat =
 		nodes.length === 1 &&
 		nodes[0]?.type === 'paragraph' &&
@@ -140,87 +210,132 @@ function applyJumbo(nodes: Node[]) {
 		(n: Node) => isEmojiLike(n) || isWhitespaceText(n),
 	)
 	if (!onlyEmojis || !emojis.length || emojis.length > 30) return
-	for (const e of emojis) e.jumboable = true
+
+	for (const e of emojis) {
+		e.jumboable = true
+		// Jumbo emojis load a bigger image. Only Freemoji's own nodes are resized.
+		if (!isCustomEmojiNode(e) || !fakeIds.has(String(e.id ?? e.emojiId)))
+			continue
+		for (const [key, value] of Object.entries(e)) {
+			if (typeof value !== 'string' || !EMOJI_URL.test(value)) continue
+			const [base, query = ''] = value.split('?')
+			const params = new URLSearchParams(query)
+			params.set('size', String(sizes.jumbo))
+			e[key] = `${base}?${params.toString()}`
+		}
+	}
 }
 
-/** Collects sticker link URLs if the message is only sticker links. */
-function stickerOnlyLinks(nodes: Node[]): string[] | null {
-	const links: string[] = []
+/** Collects sticker links if the content is only sticker links, or empty. */
+function stickerOnlyContent(nodes: Node[]): Node[] | null {
+	const links: Node[] = []
 	const ok = (list: Node[]): boolean =>
 		list.every(n => {
 			if (isWhitespaceText(n)) return true
 			const target = linkTarget(n)
 			if (target && STICKER_URL.test(target)) {
-				links.push(target)
+				links.push(n)
 				return true
 			}
 			if (n?.type === 'paragraph' && Array.isArray(n.content))
 				return ok(n.content)
 			return false
 		})
-	return ok(nodes) && links.length ? links : null
+	return ok(nodes) ? links : null
 }
 
-/** Rewrites sticker image URLs to a sharp size. Other URLs, such as signed proxy URLs, stay. */
-function sharpenStickerUrl(url: string): string {
-	if (!STICKER_URL.test(url)) return url
-	const [base, query = ''] = url.split('?')
-	const params = new URLSearchParams(query)
-	params.set('size', String(STICKER_SOURCE))
-	params.set('quality', 'lossless')
-	return `${base}?${params.toString()}`
+const FORMAT_BY_EXT: Record<string, number> = { png: 1, gif: 4 }
+
+function stickerEntry(
+	template: Node | undefined,
+	id: string,
+	ext: string,
+	name: string,
+	info: StickerInfo | undefined,
+): Node {
+	const format = info?.format_type ?? FORMAT_BY_EXT[ext] ?? 1
+	const url = `https://media.discordapp.net/stickers/${id}.${format === 4 ? 'gif' : 'png'}?size=${STICKER_SOURCE}`
+	const base = template
+		? JSON.parse(JSON.stringify(template))
+		: {
+				renderMode: 0,
+				accessibilityHint: 'Double-tap for more details',
+			}
+	return {
+		...base,
+		id,
+		name,
+		format_type: format,
+		asset: id,
+		url,
+		width: STICKER_DISPLAY,
+		height: STICKER_DISPLAY,
+		accessibilityLabel: `Sticker, ${name}`,
+	}
 }
 
-/** Pins every width/height pair in a sticker embed to sticker display size, and sharpens its URLs. */
-function fitStickerEmbed(obj: Node, depth = 0): void {
-	if (!obj || typeof obj !== 'object' || depth > 4) return
+/**
+ * Turns sticker-only Freemoji messages into real stickers.
+ * Matches on the embeds, since Discord drops the link text of media-only messages.
+ */
+function transformStickers(message: Node, opts: RenderOptions): boolean {
+	const embeds: Node[] | undefined = Array.isArray(message.embeds)
+		? message.embeds
+		: undefined
+	if (!embeds?.length) return false
 
-	if (
-		typeof obj.width === 'number' &&
-		typeof obj.height === 'number' &&
-		obj.width > 0 &&
-		obj.height > 0
-	) {
-		const scale = STICKER_DISPLAY / Math.max(obj.width, obj.height)
-		obj.width = Math.round(obj.width * scale)
-		obj.height = Math.round(obj.height * scale)
+	const content: Node[] = Array.isArray(message.content) ? message.content : []
+	const links = stickerOnlyContent(content)
+	if (!links) return false
+
+	const stickerEmbeds = embeds.filter(
+		e => typeof e?.url === 'string' && STICKER_URL.test(e.url),
+	)
+	if (!stickerEmbeds.length) return false
+
+	const linkById = new Map<string, Node>()
+	for (const l of links) {
+		const id = linkTarget(l)?.match(STICKER_URL)?.[1]
+		if (id) linkById.set(id, l)
 	}
 
-	for (const key of Object.keys(obj)) {
-		const v = obj[key]
-		if (typeof v === 'string') obj[key] = sharpenStickerUrl(v)
-		else if (v && typeof v === 'object') fitStickerEmbed(v, depth + 1)
+	const seen = new Set<string>()
+	const added: Node[] = []
+	for (const e of stickerEmbeds) {
+		const [, id, ext] = (e.url as string).match(STICKER_URL)!
+		if (!id || seen.has(id)) continue
+		seen.add(id)
+		const info = opts.lookupSticker?.(id)
+		const link = linkById.get(id)
+		const name =
+			info?.name ??
+			(link ? nameFromLink(link, linkTarget(link)!) : undefined) ??
+			new URLSearchParams(e.url.split('?')[1] ?? '').get('name') ??
+			'Sticker'
+		added.push(stickerEntry(opts.stickerTemplate, id, ext!, name, info))
 	}
+
+	message.stickers = [
+		...(Array.isArray(message.stickers) ? message.stickers : []),
+		...added,
+	]
+	message.embeds = embeds.filter(
+		e => !seen.has((e?.url ?? '').match(STICKER_URL)?.[1]),
+	)
+	message.content = []
+	return true
 }
 
 /** Mutates chat rows in place. Returns true if anything changed. */
 export function transformRows(rows: Node[], opts: RenderOptions): boolean {
 	let changed = false
+	const sizes = opts.sizes ?? defaultEmojiSizes
 
 	for (const row of rows) {
 		const message = row?.message
 		if (!message || typeof message !== 'object') continue
-		const content: Node[] | undefined = Array.isArray(message.content)
-			? message.content
-			: undefined
-		const embeds: Node[] | undefined = Array.isArray(message.embeds)
-			? message.embeds
-			: undefined
 
-		if (opts.stickers && content && embeds) {
-			const links = stickerOnlyLinks(content)
-			if (links) {
-				// Match by sticker ID, since Discord may reorder or re-encode the query string
-				const ids = new Set(links.map(stickerId))
-				const stickerEmbeds = embeds.filter(e => ids.has(stickerId(e?.url)))
-				// Only hide the link text when its image embed is there to show instead
-				if (stickerEmbeds.length >= ids.size) {
-					for (const e of stickerEmbeds) fitStickerEmbed(e)
-					message.content = []
-					changed = true
-				}
-			}
-		}
+		if (opts.stickers && transformStickers(message, opts)) changed = true
 
 		if (
 			opts.emojis &&
@@ -232,13 +347,14 @@ export function transformRows(rows: Node[], opts: RenderOptions): boolean {
 			message.content = transformEmojiLinks(
 				message.content,
 				opts.template,
+				sizes,
 				replaced,
 			)
 			if (replaced.size) {
-				applyJumbo(message.content)
-				if (embeds)
-					message.embeds = embeds.filter(
-						e => !replaced.has(emojiId(e?.url) ?? ''),
+				applyJumbo(message.content, replaced, sizes)
+				if (Array.isArray(message.embeds))
+					message.embeds = message.embeds.filter(
+						(e: Node) => !replaced.has(emojiId(e?.url) ?? ''),
 					)
 				changed = true
 			}
@@ -302,11 +418,14 @@ export interface RowSamples {
 	realJumbo?: string
 	/** A Freemoji emoji message before and after the transform. */
 	fakeEmoji?: string
+	fakeEmojiId?: string
 	fakeEmojiAfter?: string
 	/** A real sticker message, to learn how Discord passes stickers. */
 	realSticker?: string
-	/** A Freemoji sticker link message. */
+	/** A Freemoji sticker message before and after the transform. */
 	fakeSticker?: string
+	fakeStickerId?: string
+	fakeStickerAfter?: string
 }
 
 const cut = (v: unknown, max = 2500) => {
@@ -314,19 +433,27 @@ const cut = (v: unknown, max = 2500) => {
 	return text.length > max ? `${text.slice(0, max)}...` : text
 }
 
-/** Message keys, plus the named fields. Skips the rest to keep samples short. */
+/** The named fields of a message, plus any sticker fields. Skips the rest to keep samples short. */
 const pick = (message: Node, keys: string[]) => {
-	const out: Record<string, unknown> = { keys: Object.keys(message) }
+	const out: Record<string, unknown> = {}
 	for (const k of keys) if (k in message) out[k] = message[k]
 	for (const k of Object.keys(message))
 		if (/sticker/i.test(k)) out[k] = message[k]
 	return out
 }
 
-const hasNode = (nodes: unknown, test: (n: Node) => boolean): boolean =>
-	Array.isArray(nodes) &&
-	nodes.some(
-		n => test(n) || hasNode(n?.content, test) || hasNode(n?.items, test),
+const hasNode = (nodes: unknown, test: (n: Node) => boolean): boolean => {
+	let hit = false
+	walkNodes(nodes, n => {
+		if (!hit && test(n)) hit = true
+	})
+	return hit
+}
+
+const hasStickerEmbed = (m: Node) =>
+	Array.isArray(m.embeds) &&
+	m.embeds.some(
+		(e: Node) => typeof e?.url === 'string' && STICKER_URL.test(e.url),
 	)
 
 /** Records rows useful for fixing the renderer. Call before transforming. */
@@ -344,38 +471,33 @@ export function collectSamples(rows: Node[], into: RowSamples) {
 		if (
 			!into.fakeEmoji &&
 			hasNode(m.content, n => EMOJI_URL.test(linkTarget(n) ?? ''))
-		)
-			into.fakeEmoji = cut(pick(m, ['content', 'embeds']))
+		) {
+			into.fakeEmoji = cut(pick(m, ['id', 'content', 'embeds']))
+			into.fakeEmojiId = m.id
+		}
 
-		const stickerKey = Object.keys(m).find(k => {
-			if (!/sticker/i.test(k)) return false
-			const v = m[k]
-			return Array.isArray(v) ? v.length > 0 : Boolean(v)
-		})
-		if (!into.realSticker && stickerKey)
+		if (!into.realSticker && Array.isArray(m.stickers) && m.stickers.length)
 			into.realSticker = cut(pick(m, ['content']))
 
-		if (
-			!into.fakeSticker &&
-			hasNode(m.content, n => STICKER_URL.test(linkTarget(n) ?? ''))
-		)
-			into.fakeSticker = cut(pick(m, ['content', 'embeds']))
+		if (!into.fakeSticker && hasStickerEmbed(m)) {
+			into.fakeSticker = cut(pick(m, ['id', 'content', 'embeds']))
+			into.fakeStickerId = m.id
+		}
 	}
 }
 
-/** Records a transformed fake emoji message, to compare with the real jumbo one. */
+/** Records the same Freemoji messages after the transform. */
 export function collectAfter(rows: Node[], into: RowSamples) {
-	if (into.fakeEmojiAfter || !into.fakeEmoji) return
 	for (const row of rows) {
 		const m = row?.message
+		if (!m) continue
+		if (!into.fakeEmojiAfter && into.fakeEmojiId && m.id === into.fakeEmojiId)
+			into.fakeEmojiAfter = cut(pick(m, ['id', 'content', 'embeds']))
 		if (
-			m &&
-			hasNode(m.content, isCustomEmojiNode) &&
-			cut(m.content).includes('/emojis/')
+			!into.fakeStickerAfter &&
+			into.fakeStickerId &&
+			m.id === into.fakeStickerId
 		)
-			if (rows.length) {
-				into.fakeEmojiAfter = cut(pick(m, ['content', 'embeds']))
-				return
-			}
+			into.fakeStickerAfter = cut(pick(m, ['id', 'content', 'embeds']))
 	}
 }

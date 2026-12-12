@@ -417,7 +417,7 @@ test('chat rows: emoji links render as emojis once a real emoji was seen', () =>
 	expect(rows[1].message.content[0]).toMatchObject({
 		type: 'customEmoji',
 		id: '2',
-		alt: ':other:',
+		alt: 'other',
 	})
 	expect(storageSaved.emojiTemplate).toMatchObject({ type: 'customEmoji' })
 
@@ -478,5 +478,7 @@ test('chat rows passed as objects are edited in place', () => {
 		type: 'customEmoji',
 		id: '3',
 	})
-	expect(received[1].message.content[0].src).toContain('/emojis/3.gif')
+	expect(received[1].message.content[0].src).toContain(
+		'/emojis/3.webp?size=160&animated=true',
+	)
 })

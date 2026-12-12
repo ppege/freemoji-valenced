@@ -6,7 +6,10 @@ import { watchContainers } from './find'
 import {
 	collectAfter,
 	collectSamples,
+	defaultEmojiSizes,
 	findEmojiTemplate,
+	findStickerTemplate,
+	learnEmojiSizes,
 	mayNeedTransform,
 	transformRows,
 	unlockResult,
@@ -14,7 +17,7 @@ import {
 import { getStorage, settings } from './storage'
 import type { EmojiRef, StickerRef } from './convert'
 import type { Watch } from './find'
-import type { RowSamples } from './render'
+import type { EmojiSizes, RowSamples } from './render'
 
 type Fn = (...args: any[]) => any
 type Cleanup = () => unknown
@@ -354,6 +357,15 @@ export function applyModulePatches(cleanup: (...fns: Cleanup[]) => void) {
 
 /// CHAT RENDERING
 
+const lookupSticker = (id: string) => {
+	const sticker = store<{ getStickerById(id: string): any }>(
+		'StickersStore',
+	)?.getStickerById(id)
+	return sticker
+		? { name: sticker.name, format_type: sticker.format_type }
+		: undefined
+}
+
 /** Shape of the last `updateRows` call with Freemoji content, for diagnostics. */
 export const rowSamples: RowSamples & { args?: string } = {}
 
@@ -384,6 +396,8 @@ export function patchChatRows(cleanup: (...fns: Cleanup[]) => void) {
 
 	// Fresh template from this session, so it follows Discord's current row format
 	let liveTemplate: unknown
+	let liveStickerTemplate: unknown
+	const sizes: EmojiSizes = { ...defaultEmojiSizes, ...settings().emojiSizes }
 
 	cleanup(
 		before(Chat, 'updateRows', args => {
@@ -420,12 +434,21 @@ export function patchChatRows(cleanup: (...fns: Cleanup[]) => void) {
 					liveTemplate = findEmojiTemplate(rows)
 					if (liveTemplate) getStorage().set({ emojiTemplate: liveTemplate })
 				}
-				const template = liveTemplate ?? s.emojiTemplate
+				if (!liveStickerTemplate) {
+					liveStickerTemplate = findStickerTemplate(rows)
+					if (liveStickerTemplate)
+						getStorage().set({ stickerTemplate: liveStickerTemplate })
+				}
+				if (learnEmojiSizes(rows, sizes))
+					getStorage().set({ emojiSizes: { ...sizes } })
 
 				const changed = transformRows(rows, {
 					emojis: s.emojis,
 					stickers: s.stickers,
-					template,
+					template: liveTemplate ?? s.emojiTemplate,
+					stickerTemplate: liveStickerTemplate ?? s.stickerTemplate,
+					sizes,
+					lookupSticker,
 				})
 				if (changed) collectAfter(rows, rowSamples)
 				if (changed && typeof raw === 'string')

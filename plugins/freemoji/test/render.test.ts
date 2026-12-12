@@ -1,255 +1,298 @@
 import { expect, test } from 'bun:test'
 import {
+	collectAfter,
+	collectSamples,
 	findEmojiTemplate,
+	findStickerTemplate,
+	learnEmojiSizes,
 	mayNeedTransform,
 	transformRows,
+	unlockResult,
 } from '../js/render'
 
-const realEmoji = {
-	type: 'customEmoji',
-	id: '111',
-	alt: ':real:',
-	src: 'https://cdn.discordapp.com/emojis/111.webp?size=44&quality=lossless',
+// Shapes copied from real Discord 352.6 Android rows (diagnostics from a user)
+const realJumbo = {
+	id: '1519426407510577346',
+	alt: 'fungal',
+	src: 'https://cdn.discordapp.com/emojis/1519426407510577346.webp?size=160&animated=true',
 	frozenSrc:
-		'https://cdn.discordapp.com/emojis/111.webp?size=44&quality=lossless',
-	jumboable: false,
-	extraNativeField: 7,
+		'https://cdn.discordapp.com/emojis/1519426407510577346.webp?size=160',
+	type: 'customEmoji',
+	jumboable: true,
 }
-const template = findEmojiTemplate([
-	{
-		type: 1,
-		message: { content: [{ type: 'text', content: 'hi ' }, realEmoji] },
-	},
-])
+const realInline = {
+	...realJumbo,
+	id: '42',
+	alt: 'smile',
+	src: 'https://cdn.discordapp.com/emojis/42.webp?size=64',
+	frozenSrc: 'https://cdn.discordapp.com/emojis/42.webp?size=64',
+	jumboable: false,
+}
+const realSticker = {
+	id: '1475830318387822592',
+	name: 'Pet da Toot',
+	format_type: 4,
+	asset: '1475830318387822592',
+	url: 'https://media.discordapp.net/stickers/1475830318387822592.gif?size=320',
+	width: 160,
+	height: 160,
+	renderMode: 0,
+	accessibilityLabel: 'Sticker, Pet da Toot',
+	accessibilityHint: 'Double-tap for more details',
+}
 
-const emojiLink = (id: string, ext = 'webp', name = 'cat') => ({
+const emojiLink = (id: string, name: string, ext = 'gif') => ({
+	content: [{ content: name, type: 'text' }],
+	target: `https://cdn.discordapp.com/emojis/${id}.${ext}?size=32&quality=lossless`,
+	title: '',
 	type: 'link',
-	target: `https://cdn.discordapp.com/emojis/${id}.${ext}?size=48&quality=lossless`,
-	content: [{ type: 'text', content: name }],
+})
+const imageEmbed = (url: string, size = 32) => ({
+	id: 'embed_5',
+	type: 'image',
+	url,
+	image: {
+		url: `https://images-ext-1.discordapp.net/external/x/${encodeURIComponent(url)}`,
+		width: size,
+		height: size,
+	},
 })
 
-test('template is a deep copy of a real node', () => {
-	expect(template).toEqual(realEmoji)
-	expect(template).not.toBe(realEmoji)
+const template = findEmojiTemplate([{ message: { content: [realJumbo] } }])
+const stickerTemplate = findStickerTemplate([
+	{ message: { content: [], stickers: [realSticker] } },
+])
+const sizes = { inline: 64, jumbo: 160 }
+const opts = { emojis: true, stickers: true, template, stickerTemplate, sizes }
+
+test('templates are deep copies of real nodes', () => {
+	expect(template).toEqual(realJumbo)
+	expect(template).not.toBe(realJumbo)
+	expect(stickerTemplate).toEqual(realSticker)
 })
 
-test('emoji links become emoji nodes cloned from the template, embeds removed', () => {
-	const link = emojiLink('222', 'gif', 'party')
+test('emoji-only Freemoji message becomes jumbo emojis shaped like real ones', () => {
+	const a = emojiLink('1519426407510577346', 'fungal')
+	const b = emojiLink('803443472484532254', 'asoingbob')
 	const rows = [
 		{
-			type: 1,
 			message: {
-				content: [{ type: 'text', content: 'yo ' }, link],
-				embeds: [{ url: link.target }, { url: 'https://example.com' }],
+				content: [a, { content: ' ', type: 'text' }, b],
+				embeds: [
+					imageEmbed(a.target),
+					imageEmbed(b.target),
+					{ url: 'https://example.com' },
+				],
+				stickers: [],
 			},
 		},
 	]
-	expect(transformRows(rows, { emojis: true, stickers: true, template })).toBe(
-		true,
-	)
-	const node = rows[0]!.message.content[1] as any
-	expect(node).toEqual({
-		...realEmoji,
-		id: '222',
-		alt: ':party:',
-		src: 'https://cdn.discordapp.com/emojis/222.gif?size=44&quality=lossless',
+	expect(transformRows(rows, opts)).toBe(true)
+	const [first, , second] = rows[0]!.message.content as any[]
+	expect(first).toEqual(realJumbo)
+	expect(second).toEqual({
+		...realJumbo,
+		id: '803443472484532254',
+		alt: 'asoingbob',
+		src: 'https://cdn.discordapp.com/emojis/803443472484532254.webp?size=160&animated=true',
 		frozenSrc:
-			'https://cdn.discordapp.com/emojis/222.webp?size=44&quality=lossless',
-		jumboable: false,
+			'https://cdn.discordapp.com/emojis/803443472484532254.webp?size=160',
 	})
 	expect(rows[0]!.message.embeds).toEqual([{ url: 'https://example.com' }])
 })
 
-test('emoji-only messages become jumbo, plain URL links get a generic name', () => {
-	const plain = {
-		type: 'link',
-		target: 'https://cdn.discordapp.com/emojis/5.webp?size=48',
-		content: [
-			{
-				type: 'text',
-				content: 'https://cdn.discordapp.com/emojis/5.webp?size=48',
-			},
-		],
-	}
+test('emojis inside text stay inline size, even with a jumbo template', () => {
 	const rows = [
 		{
-			type: 1,
 			message: {
-				content: [plain, { type: 'text', content: ' ' }, emojiLink('6')],
+				content: [
+					{ type: 'text', content: 'lol ' },
+					emojiLink('7', 'cat', 'webp'),
+				],
+				embeds: [],
 			},
 		},
 	]
-	transformRows(rows, { emojis: true, stickers: true, template })
-	const [a, , b] = rows[0]!.message.content as any[]
-	expect(a.alt).toBe(':emoji:')
-	expect(a.jumboable).toBe(true)
-	expect(b.jumboable).toBe(true)
+	transformRows(rows, opts)
+	const node = (rows[0]!.message.content as any[])[1]
+	expect(node.jumboable).toBe(false)
+	expect(node.src).toBe('https://cdn.discordapp.com/emojis/7.webp?size=64')
+	expect(node.frozenSrc).toBe(
+		'https://cdn.discordapp.com/emojis/7.webp?size=64',
+	)
+	expect(node.alt).toBe('cat')
+})
+
+test('real emojis next to Freemoji ones keep their own sources', () => {
+	const real = { ...realInline }
+	const rows = [
+		{ message: { content: [real, emojiLink('8', 'x')], embeds: [] } },
+	]
+	transformRows(rows, opts)
+	const [r, f] = rows[0]!.message.content as any[]
+	expect(r.jumboable).toBe(true)
+	expect(r.src).toBe(realInline.src)
+	expect(f.src).toContain('/emojis/8.webp?size=160')
+})
+
+test('plain URL links get a generic name', () => {
+	const target = 'https://cdn.discordapp.com/emojis/5.webp?size=48'
+	const rows = [
+		{
+			message: {
+				content: [
+					{
+						type: 'link',
+						target,
+						content: [{ type: 'text', content: target }],
+					},
+				],
+			},
+		},
+	]
+	transformRows(rows, opts)
+	expect((rows[0]!.message.content as any[])[0].alt).toBe('emoji')
 })
 
 test('without a template, emoji links are left alone', () => {
-	const rows = [{ type: 1, message: { content: [emojiLink('9')] } }]
+	const rows = [{ message: { content: [emojiLink('9', 'x')] } }]
 	expect(transformRows(rows, { emojis: true, stickers: true })).toBe(false)
 	expect(rows[0]!.message.content[0]!.type).toBe('link')
 })
 
-test('sticker-only messages hide link text and show a sharp 160 embed', () => {
+test('learnEmojiSizes reads inline and jumbo sizes from real nodes', () => {
+	const learned = { inline: 1, jumbo: 1 }
+	expect(
+		learnEmojiSizes(
+			[
+				{
+					message: {
+						content: [realJumbo, { type: 'paragraph', content: [realInline] }],
+					},
+				},
+			],
+			learned,
+		),
+	).toBe(true)
+	expect(learned).toEqual({ inline: 64, jumbo: 160 })
+	expect(
+		learnEmojiSizes([{ message: { content: [realJumbo] } }], learned),
+	).toBe(false)
+})
+
+test('sticker message with link text becomes a real sticker', () => {
 	const url =
-		'https://media.discordapp.net/stickers/42.png?size=160&quality=lossless'
+		'https://media.discordapp.net/stickers/99.png?size=160&quality=lossless'
 	const rows = [
 		{
-			type: 1,
 			message: {
 				content: [
 					{
 						type: 'link',
 						target: url,
+						title: '',
 						content: [{ type: 'text', content: 'wave' }],
 					},
 				],
-				embeds: [
-					{
-						url,
-						thumbnail: { url, proxyURL: url, width: 160, height: 160 },
-					},
-				],
+				embeds: [imageEmbed(url, 160)],
+				stickers: [],
 			},
 		},
 	]
-	expect(transformRows(rows, { emojis: true, stickers: true, template })).toBe(
-		true,
-	)
+	expect(transformRows(rows, opts)).toBe(true)
 	const m = rows[0]!.message as any
 	expect(m.content).toEqual([])
-	expect(m.embeds[0].thumbnail.width).toBe(160)
-	expect(m.embeds[0].thumbnail.url).toBe(
-		'https://media.discordapp.net/stickers/42.png?size=320&quality=lossless',
-	)
-	expect(m.embeds[0].thumbnail.proxyURL).toContain('size=320')
+	expect(m.embeds).toEqual([])
+	expect(m.stickers).toEqual([
+		{
+			...realSticker,
+			id: '99',
+			name: 'wave',
+			format_type: 1,
+			asset: '99',
+			url: 'https://media.discordapp.net/stickers/99.png?size=320',
+			accessibilityLabel: 'Sticker, wave',
+		},
+	])
 })
 
-test('old 320px stickers are shrunk to 160 on screen, signed proxy URLs untouched', () => {
-	const url = 'https://media.discordapp.net/stickers/7.gif?size=320'
-	const proxy =
-		'https://images-ext-1.discordapp.net/external/abc/https/media.discordapp.net/stickers/7.gif%3Fsize%3D320'
+test('media-only sticker message without link text still becomes a sticker', () => {
+	const url =
+		'https://media.discordapp.net/stickers/77.gif?size=160&quality=lossless'
+	const rows = [
+		{ message: { content: [], embeds: [imageEmbed(url, 160)], stickers: [] } },
+	]
+	const lookupSticker = (id: string) =>
+		id === '77' ? { name: 'dance', format_type: 4 } : undefined
+	expect(transformRows(rows, { ...opts, lookupSticker })).toBe(true)
+	const s = (rows[0]!.message as any).stickers[0]
+	expect(s).toMatchObject({
+		id: '77',
+		name: 'dance',
+		format_type: 4,
+		url: 'https://media.discordapp.net/stickers/77.gif?size=320',
+		width: 160,
+		height: 160,
+	})
+})
+
+test('without a sticker template a default entry is used', () => {
+	const url = 'https://media.discordapp.net/stickers/5.png?size=160'
+	const rows = [{ message: { content: [], embeds: [imageEmbed(url)] } }]
+	transformRows(rows, { emojis: false, stickers: true })
+	expect((rows[0]!.message as any).stickers[0]).toMatchObject({
+		id: '5',
+		name: 'Sticker',
+		renderMode: 0,
+		width: 160,
+	})
+})
+
+test('stickers inside a sentence stay as links', () => {
+	const url = 'https://media.discordapp.net/stickers/1.png?size=160'
 	const rows = [
 		{
-			type: 1,
-			message: {
-				content: [
-					{
-						type: 'link',
-						target: url,
-						content: [{ type: 'text', content: url }],
-					},
-				],
-				embeds: [
-					{ url, image: { url, proxyURL: proxy, width: 320, height: 240 } },
-				],
-			},
-		},
-	]
-	transformRows(rows, { emojis: true, stickers: true, template })
-	const img = (rows[0]!.message as any).embeds[0].image
-	expect([img.width, img.height]).toEqual([160, 120])
-	expect(img.proxyURL).toBe(proxy)
-})
-
-test('stickers inside a sentence, or without an embed yet, stay as links', () => {
-	const url = 'https://media.discordapp.net/stickers/1.png?size=160'
-	const sentence = [
-		{
-			type: 1,
 			message: {
 				content: [
 					{ type: 'text', content: 'look ' },
 					{ type: 'link', target: url, content: [] },
 				],
-				embeds: [{ url }],
+				embeds: [imageEmbed(url)],
 			},
 		},
 	]
-	const noEmbed = [
+	expect(transformRows(rows, { emojis: false, stickers: true })).toBe(false)
+	expect(rows[0]!.message.content).toHaveLength(2)
+})
+
+test('real stickers are kept when Freemoji stickers are added', () => {
+	const url = 'https://media.discordapp.net/stickers/3.png?size=160'
+	const rows = [
 		{
-			type: 1,
 			message: {
-				content: [{ type: 'link', target: url, content: [] }],
-				embeds: [],
+				content: [],
+				embeds: [imageEmbed(url)],
+				stickers: [realSticker],
 			},
 		},
 	]
-	expect(transformRows(sentence, { emojis: false, stickers: true })).toBe(false)
-	expect(transformRows(noEmbed, { emojis: false, stickers: true })).toBe(false)
-	expect(noEmbed[0]!.message.content).toHaveLength(1)
+	transformRows(rows, opts)
+	expect((rows[0]!.message as any).stickers.map((s: any) => s.id)).toEqual([
+		realSticker.id,
+		'3',
+	])
 })
 
 test('rows without messages or content are skipped', () => {
-	expect(
-		transformRows([{ type: 2 }, { type: 1, message: {} }, null], {
-			emojis: true,
-			stickers: true,
-			template,
-		}),
-	).toBe(false)
+	expect(transformRows([{ type: 2 }, { message: {} }, null], opts)).toBe(false)
 	expect(mayNeedTransform('{"type":1}')).toBe(false)
 	expect(mayNeedTransform('https://cdn.discordapp.com/emojis/1.webp')).toBe(
 		true,
 	)
 })
 
-test('templates are found by URL even with other field names', () => {
-	const node = {
-		type: 'CustomEmojiNode',
-		emojiId: '1',
-		url: 'https://cdn.discordapp.com/emojis/1.webp?size=44',
-		staticUrl: 'https://cdn.discordapp.com/emojis/1.webp?size=44',
-	}
-	const t = findEmojiTemplate([
-		{ message: { content: [{ type: 'paragraph', content: [node] }] } },
-	])
-	expect(t).toEqual(node)
-	const link = {
-		type: 'link',
-		url: 'https://cdn.discordapp.com/emojis/9.gif?size=48',
-		content: [],
-	}
-	const rows = [{ message: { content: [link] } }]
-	transformRows(rows, { emojis: true, stickers: false, template: t })
-	expect(rows[0]!.message.content[0]).toMatchObject({
-		emojiId: '9',
-		url: 'https://cdn.discordapp.com/emojis/9.gif?size=44',
-		staticUrl: 'https://cdn.discordapp.com/emojis/9.webp?size=44',
-	})
-})
-
-test('sticker embeds match by ID even when the query string differs', () => {
-	const rows = [
-		{
-			message: {
-				content: [
-					{
-						type: 'link',
-						target:
-							'https://media.discordapp.net/stickers/5.png?size=160&quality=lossless',
-						content: [],
-					},
-				],
-				embeds: [
-					{
-						url: 'https://media.discordapp.net/stickers/5.png?quality=lossless&size=160',
-						image: { width: 160, height: 160 },
-					},
-				],
-			},
-		},
-	]
-	expect(transformRows(rows, { emojis: false, stickers: true })).toBe(true)
-	expect(rows[0]!.message.content).toEqual([])
-})
-
 test('unlockResult keeps result types so callers can still use them', () => {
-	const { unlockResult } = require('../js/render')
-	const reasons = new Set([2, 4])
-	const unlocked = unlockResult(reasons) as Set<number>
+	const unlocked = unlockResult(new Set([2, 4])) as Set<number>
 	expect(unlocked).toBeInstanceOf(Set)
 	expect(unlocked.has(2)).toBe(false)
 	expect(unlockResult(new Map([[1, 2]]))).toBeInstanceOf(Map)
@@ -265,66 +308,38 @@ test('unlockResult keeps result types so callers can still use them', () => {
 	expect(cat.isNitroLocked).toBe(false)
 	expect(cat.describe()).toBe('x')
 
-	// Objects without lock flags come back as the same object
 	const plain = Object.freeze({ id: 1, name: 'pack' })
 	expect(unlockResult(plain)).toBe(plain)
 	expect(unlockResult(3)).toBe(3)
 	expect(unlockResult([1, 2])).toEqual([])
 })
 
-test('collectSamples keeps one of each useful row, trimmed to relevant fields', () => {
-	const { collectSamples, collectAfter } = require('../js/render')
+test('samples capture each kind of message and the same message after the change', () => {
 	const samples: Record<string, string> = {}
-	const jumbo = {
-		type: 'customEmoji',
-		id: '1',
-		src: 'https://cdn.discordapp.com/emojis/1.webp?size=96',
-		jumboable: true,
-	}
-	const fake = {
-		type: 'link',
-		target: 'https://cdn.discordapp.com/emojis/2.webp?size=48',
-		content: [],
-	}
-	const sticker = {
-		type: 'link',
-		target: 'https://media.discordapp.net/stickers/3.png?size=160',
-		content: [],
-	}
-	const rows = [
-		{
-			message: { id: 'a', author: { big: 'x'.repeat(100) }, content: [jumbo] },
-		},
-		{ message: { id: 'b', content: [fake], embeds: [{ url: fake.target }] } },
-		{
-			message: { id: 'c', content: [], stickers: [{ id: '9', formatType: 1 }] },
-		},
+	const link = emojiLink('2', 'x')
+	const stickerUrl = 'https://media.discordapp.net/stickers/3.png?size=160'
+	const rows: any[] = [
 		{
 			message: {
-				id: 'd',
-				content: [sticker],
-				embeds: [{ url: sticker.target, image: { width: 160 } }],
+				id: 'a',
+				author: { big: 'x'.repeat(100) },
+				content: [realJumbo],
 			},
 		},
+		{
+			message: { id: 'b', content: [link], embeds: [imageEmbed(link.target)] },
+		},
+		{ message: { id: 'c', content: [], stickers: [realSticker] } },
+		{ message: { id: 'd', content: [], embeds: [imageEmbed(stickerUrl)] } },
 	]
 	collectSamples(rows, samples)
-	expect(JSON.parse(samples.realJumbo!)).toEqual({
-		keys: ['id', 'author', 'content'],
-		content: [jumbo],
-	})
-	expect(samples.fakeEmoji).toContain('/emojis/2.webp')
-	expect(JSON.parse(samples.realSticker!).stickers).toEqual([
-		{ id: '9', formatType: 1 },
-	])
-	expect(samples.fakeSticker).toContain('"image":{"width":160}')
+	expect(JSON.parse(samples.realJumbo!)).toEqual({ content: [realJumbo] })
+	expect(samples.fakeEmoji).toContain('/emojis/2.gif')
+	expect(JSON.parse(samples.realSticker!).stickers).toEqual([realSticker])
+	expect(samples.fakeSticker).toContain('/stickers/3.png')
 
-	rows[1]!.message.content = [
-		{
-			...jumbo,
-			id: '2',
-			src: 'https://cdn.discordapp.com/emojis/2.webp?size=44',
-		},
-	]
-	collectAfter(rows.slice(1, 2), samples)
+	transformRows(rows, opts)
+	collectAfter(rows, samples)
 	expect(samples.fakeEmojiAfter).toContain('"id":"2"')
+	expect(samples.fakeStickerAfter).toContain('"asset":"3"')
 })

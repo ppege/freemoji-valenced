@@ -18,6 +18,10 @@ export interface Settings {
 	render: boolean
 	/** A real emoji node from Discord's chat rows, cloned for fake emojis. */
 	emojiTemplate?: unknown
+	/** A real sticker entry from Discord's chat rows, cloned for fake stickers. */
+	stickerTemplate?: unknown
+	/** Emoji image sizes Discord uses for inline and jumbo emojis. */
+	emojiSizes?: { inline: number; jumbo: number }
 }
 
 export const defaults: Settings = {
