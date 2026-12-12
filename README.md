@@ -24,7 +24,8 @@ It's a port of maisy's Freemoji for Vendetta, with sticker support added.
 Emojis and stickers can be switched on and off separately. You can pick masked
 links (`[name](url)`) or plain URLs, and choose the emoji and sticker image size.
 Stickers default to 320px lossless, the size Discord stores them at.
-The Status section shows which Discord modules the plugin found on your version.
+The Status section shows which Discord modules the plugin found on your version, and
+**Copy diagnostics** copies a report for debugging.
 
 ## Limits
 

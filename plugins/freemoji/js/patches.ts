@@ -9,13 +9,14 @@ import type { EmojiRef, StickerRef } from './convert'
 type Fn = (...args: any[]) => any
 type Cleanup = () => unknown
 
-/** How many Discord objects each patch attached to. Shown on the settings page. */
+/** Where each patch attached, as `#moduleId path`. Shown on the settings page. */
 export const status = {
-	premiumChecks: 0,
-	stickerChecks: 0,
-	messages: 0,
-	sendStickers: 0,
-	uploads: 0,
+	premiumChecks: [] as string[],
+	emojiLocks: [] as string[],
+	stickerChecks: [] as string[],
+	messages: [] as string[],
+	sendStickers: [] as string[],
+	uploads: [] as string[],
 }
 
 /// ORIGINAL CHECKS
@@ -163,6 +164,14 @@ function processMessageStickers(channelId: string, message: any, options: any) {
 
 /// PATCHES
 
+/** Emoji lock checks known from Discord's shared code, with their unlocked return value. */
+const emojiLockChecks: [name: string, unlocked: unknown][] = [
+	['isEmojiPremiumLocked', false],
+	['getEmojiUnavailableReason', null],
+	['isEmojiDisabled', false],
+	['isEmojiFilteredOrLocked', false],
+]
+
 export function applyPatches(cleanup: (...fns: Cleanup[]) => void) {
 	const enabled = (key: 'emojis' | 'stickers') => settings()[key]
 
@@ -173,26 +182,42 @@ export function applyPatches(cleanup: (...fns: Cleanup[]) => void) {
 
 	// Premium checks: let the picker and autocomplete offer every emoji and sticker
 	cleanup(
-		onContainers(['canUseEmojisEverywhere', 'canUseAnimatedEmojis'], mod => {
-			realCanUseEmojisEverywhere ??= mod.canUseEmojisEverywhere
-			realCanUseAnimatedEmojis ??= mod.canUseAnimatedEmojis
+		onContainers(
+			['canUseEmojisEverywhere', 'canUseAnimatedEmojis'],
+			(mod, where) => {
+				realCanUseEmojisEverywhere ??= mod.canUseEmojisEverywhere
+				realCanUseAnimatedEmojis ??= mod.canUseAnimatedEmojis
 
-			cleanup(
-				instead(mod, 'canUseEmojisEverywhere', allow('emojis')),
-				instead(mod, 'canUseAnimatedEmojis', allow('emojis')),
-			)
-			if (typeof mod.canUseCustomStickersEverywhere === 'function')
 				cleanup(
-					instead(mod, 'canUseCustomStickersEverywhere', allow('stickers')),
+					instead(mod, 'canUseEmojisEverywhere', allow('emojis')),
+					instead(mod, 'canUseAnimatedEmojis', allow('emojis')),
 				)
+				if (typeof mod.canUseCustomStickersEverywhere === 'function')
+					cleanup(
+						instead(mod, 'canUseCustomStickersEverywhere', allow('stickers')),
+					)
 
-			status.premiumChecks++
-		}),
+				status.premiumChecks.push(where)
+			},
+		),
 	)
+
+	// Emoji lock checks: the picker may ask these directly instead of the premium checks
+	for (const [name, unlocked] of emojiLockChecks)
+		cleanup(
+			onContainers([name], (mod, where) => {
+				cleanup(
+					instead(mod, name, function (args, original) {
+						return enabled('emojis') ? unlocked : original.apply(this, args)
+					}),
+				)
+				status.emojiLocks.push(`${name} ${where}`)
+			}),
+		)
 
 	// Sticker checks: make locked stickers tappable in the picker
 	cleanup(
-		onContainers(['getStickerSendability'], mod => {
+		onContainers(['getStickerSendability'], (mod, where) => {
 			realGetStickerSendability ??= mod.getStickerSendability
 			if (typeof mod.isSendableSticker === 'function')
 				realIsSendableSticker ??= mod.isSendableSticker
@@ -206,13 +231,13 @@ export function applyPatches(cleanup: (...fns: Cleanup[]) => void) {
 			if (typeof mod.isSendableSticker === 'function')
 				cleanup(instead(mod, 'isSendableSticker', allow('stickers')))
 
-			status.stickerChecks++
+			status.stickerChecks.push(where)
 		}),
 	)
 
 	// Message sending: rewrite content before it leaves the client
 	cleanup(
-		onContainers(['sendMessage', 'receiveMessage'], Messages => {
+		onContainers(['sendMessage', 'receiveMessage'], (Messages, where) => {
 			cleanup(
 				// sendMessage(channelId, message, waitForChannelReady?, options?)
 				before(Messages, 'sendMessage', args => {
@@ -260,16 +285,16 @@ export function applyPatches(cleanup: (...fns: Cleanup[]) => void) {
 						)
 					}),
 				)
-				status.sendStickers++
+				status.sendStickers.push(where)
 			}
 
-			status.messages++
+			status.messages.push(where)
 		}),
 	)
 
 	// Messages sent with attachments go through the uploader instead
 	cleanup(
-		onContainers(['uploadLocalFiles'], Uploads => {
+		onContainers(['uploadLocalFiles'], (Uploads, where) => {
 			cleanup(
 				before(Uploads, 'uploadLocalFiles', args => {
 					const opts = args[0]
@@ -277,13 +302,12 @@ export function applyPatches(cleanup: (...fns: Cleanup[]) => void) {
 					return args
 				}),
 			)
-			status.uploads++
+			status.uploads.push(where)
 		}),
 	)
 
 	cleanup(() => {
-		for (const key of Object.keys(status) as (keyof typeof status)[])
-			status[key] = 0
+		for (const list of Object.values(status)) list.length = 0
 		realCanUseEmojisEverywhere = realCanUseAnimatedEmojis = undefined
 		realGetStickerSendability = realIsSendableSticker = undefined
 	})

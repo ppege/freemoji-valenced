@@ -33,6 +33,7 @@ let modules: Record<string, any>
 let storageCache: any
 let storageSaved: any
 let getterTouched = false
+const proxyWrites: string[] = []
 
 function setup() {
 	sent = []
@@ -103,13 +104,46 @@ function setup() {
 		s4: { id: 's4', name: 'lottie', type: 2, guild_id: 'G2', format_type: 3 },
 	}
 
+	// Lazy-module style proxy that claims every property, like the ones 1.1.0 matched
+	proxyWrites.length = 0
+	const CatchAll = new Proxy(
+		{},
+		{
+			get: () => () => true,
+			has: () => true,
+			getOwnPropertyDescriptor: () => ({
+				value: () => true,
+				writable: true,
+				enumerable: true,
+				configurable: true,
+			}),
+			set: (_t, key) => {
+				proxyWrites.push(String(key))
+				return true
+			},
+			defineProperty: (_t, key) => {
+				proxyWrites.push(String(key))
+				return true
+			},
+		},
+	)
+	const EmojiUtils = {
+		isEmojiPremiumLocked: () => true,
+		getEmojiUnavailableReason: () => 2,
+		isEmojiDisabled: () => true,
+	}
+	modules.EmojiUtils = EmojiUtils
+
 	// StickerUtils as a default export, the rest as plain namespaces
 	const all = [
+		CatchAll,
+		{ default: CatchAll, real: Decoy },
 		Decoy,
 		Messages,
 		PremiumModule,
 		{ default: StickerUtils },
 		Uploads,
+		{ EmojiUtils },
 	]
 	;(globalThis as any).valenced = {
 		modules: {
@@ -307,4 +341,19 @@ test('nested and default-export containers get patched, getters are not read', (
 test('settings saved by 1.0.0 move to 320px stickers', async () => {
 	await new Promise(r => setTimeout(r, 0))
 	expect(storageSaved).toEqual({ schema: 2, stickerSize: 320 })
+})
+
+test('catch-all proxies are skipped', () => {
+	expect(proxyWrites).toEqual([])
+})
+
+test('emoji lock checks are unlocked, and restored when switched off', () => {
+	const { EmojiUtils } = modules
+	expect(EmojiUtils.isEmojiPremiumLocked()).toBe(false)
+	expect(EmojiUtils.getEmojiUnavailableReason()).toBe(null)
+	expect(EmojiUtils.isEmojiDisabled()).toBe(false)
+
+	storageCache = { emojis: false }
+	expect(EmojiUtils.isEmojiPremiumLocked()).toBe(true)
+	expect(EmojiUtils.getEmojiUnavailableReason()).toBe(2)
 })

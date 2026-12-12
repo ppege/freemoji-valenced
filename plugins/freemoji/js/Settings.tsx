@@ -1,6 +1,9 @@
+import { ToastActionCreators } from '@valenced/discord/actions'
 import { Design } from '@valenced/discord/design'
+import { Clipboard } from '@valenced/externals/react-native-clipboard'
 import { Image, ScrollView, View } from 'react-native'
 import { emojiUrl } from './convert'
+import { buildReport } from './diagnostics'
 import { status } from './patches'
 import { defaults, getStorage } from './storage'
 import type { LinkStyle } from './convert'
@@ -13,6 +16,7 @@ const {
 	TableRadioRow,
 	TableRow,
 	Stack,
+	Button,
 } = Design
 
 const emojiSizes = [32, 48, 64, 96, 128]
@@ -24,7 +28,8 @@ const previewEmoji = {
 }
 
 const statusRows: [keyof typeof status, string][] = [
-	['premiumChecks', 'Emoji picker unlock'],
+	['premiumChecks', 'Nitro checks'],
+	['emojiLocks', 'Emoji lock checks'],
 	['stickerChecks', 'Sticker picker unlock'],
 	['messages', 'Message sending'],
 	['sendStickers', 'Sticker sending'],
@@ -112,7 +117,7 @@ export default function Settings() {
 
 				<TableRowGroup
 					title="Status"
-					description="Parts that show Not found don't work on your Discord version. Reopen this page after opening the emoji picker once."
+					description="Number of Discord objects each part attached to. Reopen this page after opening the emoji picker once."
 				>
 					{statusRows.map(([key, label]) => (
 						<TableRow
@@ -120,12 +125,28 @@ export default function Settings() {
 							label={label}
 							trailing={
 								<TableRow.TrailingText
-									text={status[key] ? `Active (${status[key]})` : 'Not found'}
+									text={
+										status[key].length
+											? `Active (${status[key].length})`
+											: 'Not found'
+									}
 								/>
 							}
 						/>
 					))}
 				</TableRowGroup>
+
+				<Button
+					text="Copy diagnostics"
+					variant="secondary"
+					onPress={() => {
+						Clipboard.setString(buildReport())
+						ToastActionCreators.open('freemoji-diagnostics', {
+							text: 'Diagnostics copied',
+							variant: 'success',
+						})
+					}}
+				/>
 			</Stack>
 		</ScrollView>
 	)
