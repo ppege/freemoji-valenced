@@ -44,7 +44,9 @@ export function stickerUrl(sticker: StickerRef, size: number): string | null {
 	if (sticker.format_type === StickerFormat.LOTTIE) return null
 	const ext = sticker.format_type === StickerFormat.GIF ? 'gif' : 'png'
 	const px = Math.min(size, MAX_STICKER_SIZE)
-	return `https://media.discordapp.net/stickers/${sticker.id}.${ext}?size=${px}&quality=lossless`
+	// The name lets the renderer label the sticker, since media-only messages lose their text
+	const name = encodeURIComponent(sticker.name)
+	return `https://media.discordapp.net/stickers/${sticker.id}.${ext}?size=${px}&quality=lossless&name=${name}`
 }
 
 /** Strips characters that would break masked link text. */

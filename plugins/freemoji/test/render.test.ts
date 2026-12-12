@@ -381,3 +381,27 @@ test('diffRows reports row, message and emoji differences, skipping per-message 
 	expect(into.real.message.id).toBe('1')
 	expect(into.fake.message.id).toBe('2')
 })
+
+test('sticker names come from the URL when the message has no text', () => {
+	const url =
+		'https://media.discordapp.net/stickers/12.png?size=160&quality=lossless&name=Pet%20da%20Toot'
+	const rows = [{ message: { content: [], embeds: [imageEmbed(url, 160)] } }]
+	transformRows(rows, { emojis: false, stickers: true })
+	expect((rows[0]!.message as any).stickers[0]).toMatchObject({
+		name: 'Pet da Toot',
+		accessibilityLabel: 'Sticker, Pet da Toot',
+	})
+})
+
+test('jumbo comparison captures multi-emoji messages too', () => {
+	const { captureFakeJumbo } = require('../js/render')
+	const into: any = {}
+	const row = {
+		message: {
+			id: 'm',
+			content: [realJumbo, { type: 'text', content: ' ' }, realJumbo],
+		},
+	}
+	captureFakeJumbo([row], new Set(['m']), into)
+	expect(into.fake.message.id).toBe('m')
+})

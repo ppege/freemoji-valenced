@@ -9,7 +9,7 @@ const SUSPECTS =
 
 /** Builds a plain-text report of what got patched and which lock checks exist. */
 export function buildReport(): string {
-	const lines = ['Freemoji 1.5.1 diagnostics', '', '[patched]']
+	const lines = ['Freemoji 1.5.2 diagnostics', '', '[patched]']
 
 	for (const [key, where] of Object.entries(status))
 		lines.push(`${key}: ${where.length ? where.join(' | ') : 'none'}`)
@@ -24,8 +24,21 @@ export function buildReport(): string {
 		const diff = diffRows(jumboCompare.real, jumboCompare.fake)
 		lines.push(...(diff.length ? diff : ['no differences']))
 		lines.push(`real row keys: ${Object.keys(jumboCompare.real).join(', ')}`)
+		// Full rows minus chat content, in case the difference hides in a skipped field
+		const strip = (row: any) => ({
+			...row,
+			message: {
+				...row.message,
+				content: undefined,
+				embeds: undefined,
+				avatarURL: undefined,
+			},
+		})
 		lines.push(
-			`real row: ${JSON.stringify({ ...jumboCompare.real, message: undefined }).slice(0, 1500)}`,
+			`real row: ${JSON.stringify(strip(jumboCompare.real)).slice(0, 3000)}`,
+		)
+		lines.push(
+			`Freemoji row: ${JSON.stringify(strip(jumboCompare.fake)).slice(0, 3000)}`,
 		)
 	} else
 		lines.push(

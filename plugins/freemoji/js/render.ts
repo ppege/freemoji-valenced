@@ -511,10 +511,11 @@ export function collectAfter(rows: Node[], into: RowSamples) {
 const PER_MESSAGE =
 	/^(id|channelId|guildId|timestamp.*|username.*|avatar.*|authorId|reactions|tag.*|opTag.*|role.*|colorString|clan.*|displayNameStyles|accessibilityActions|swipeTo.*|isFirst|edited.*|mentioned|isCurrentUserMessageAuthor|embeds|codedLinks|attachments|stickers|content)$/
 
+/** A message whose content is only custom emojis and whitespace. */
 const isSingleEmojiMessage = (m: Node) =>
 	Array.isArray(m?.content) &&
-	m.content.length === 1 &&
-	isCustomEmojiNode(m.content[0])
+	m.content.some(isCustomEmojiNode) &&
+	m.content.every((n: Node) => isCustomEmojiNode(n) || isWhitespaceText(n))
 
 /** Lists differing fields between two rows, for rows and messages and the emoji node. */
 export function diffRows(real: Node, fake: Node): string[] {

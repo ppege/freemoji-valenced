@@ -308,7 +308,7 @@ test('sendStickers: usable stickers go through, unusable become links', () => {
 
 	modules.Messages.sendStickers('c1', ['s2', 's3'])
 	expect(sent[0].content).toBe(
-		'[away](https://media.discordapp.net/stickers/s3.gif?size=160&quality=lossless)',
+		'[away](https://media.discordapp.net/stickers/s3.gif?size=160&quality=lossless&name=away)',
 	)
 	expect(sent[0].stickerIds).toEqual(['s2'])
 })
@@ -325,7 +325,7 @@ test('sticker suggestions attached to a message are converted', () => {
 		stickerIds: ['s3', 's1'],
 	})
 	expect(sent[0].content).toBe(
-		'lol [away](https://media.discordapp.net/stickers/s3.gif?size=160&quality=lossless)',
+		'lol [away](https://media.discordapp.net/stickers/s3.gif?size=160&quality=lossless&name=away)',
 	)
 	expect(sent[0].stickerIds).toEqual(['s1'])
 })
