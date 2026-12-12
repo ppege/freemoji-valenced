@@ -294,3 +294,88 @@ export function unlockResult(value: unknown, depth = 0): unknown {
 	}
 	return out
 }
+
+/// DIAGNOSTIC SAMPLES
+
+export interface RowSamples {
+	/** A real emoji-only message, as Discord renders it big. */
+	realJumbo?: string
+	/** A Freemoji emoji message before and after the transform. */
+	fakeEmoji?: string
+	fakeEmojiAfter?: string
+	/** A real sticker message, to learn how Discord passes stickers. */
+	realSticker?: string
+	/** A Freemoji sticker link message. */
+	fakeSticker?: string
+}
+
+const cut = (v: unknown, max = 2500) => {
+	const text = JSON.stringify(v)
+	return text.length > max ? `${text.slice(0, max)}...` : text
+}
+
+/** Message keys, plus the named fields. Skips the rest to keep samples short. */
+const pick = (message: Node, keys: string[]) => {
+	const out: Record<string, unknown> = { keys: Object.keys(message) }
+	for (const k of keys) if (k in message) out[k] = message[k]
+	for (const k of Object.keys(message))
+		if (/sticker/i.test(k)) out[k] = message[k]
+	return out
+}
+
+const hasNode = (nodes: unknown, test: (n: Node) => boolean): boolean =>
+	Array.isArray(nodes) &&
+	nodes.some(
+		n => test(n) || hasNode(n?.content, test) || hasNode(n?.items, test),
+	)
+
+/** Records rows useful for fixing the renderer. Call before transforming. */
+export function collectSamples(rows: Node[], into: RowSamples) {
+	for (const row of rows) {
+		const m = row?.message
+		if (!m || typeof m !== 'object') continue
+
+		if (
+			!into.realJumbo &&
+			hasNode(m.content, n => isCustomEmojiNode(n) && n.jumboable === true)
+		)
+			into.realJumbo = cut(pick(m, ['content']))
+
+		if (
+			!into.fakeEmoji &&
+			hasNode(m.content, n => EMOJI_URL.test(linkTarget(n) ?? ''))
+		)
+			into.fakeEmoji = cut(pick(m, ['content', 'embeds']))
+
+		const stickerKey = Object.keys(m).find(k => {
+			if (!/sticker/i.test(k)) return false
+			const v = m[k]
+			return Array.isArray(v) ? v.length > 0 : Boolean(v)
+		})
+		if (!into.realSticker && stickerKey)
+			into.realSticker = cut(pick(m, ['content']))
+
+		if (
+			!into.fakeSticker &&
+			hasNode(m.content, n => STICKER_URL.test(linkTarget(n) ?? ''))
+		)
+			into.fakeSticker = cut(pick(m, ['content', 'embeds']))
+	}
+}
+
+/** Records a transformed fake emoji message, to compare with the real jumbo one. */
+export function collectAfter(rows: Node[], into: RowSamples) {
+	if (into.fakeEmojiAfter || !into.fakeEmoji) return
+	for (const row of rows) {
+		const m = row?.message
+		if (
+			m &&
+			hasNode(m.content, isCustomEmojiNode) &&
+			cut(m.content).includes('/emojis/')
+		)
+			if (rows.length) {
+				into.fakeEmojiAfter = cut(pick(m, ['content', 'embeds']))
+				return
+			}
+	}
+}

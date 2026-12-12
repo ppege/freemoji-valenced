@@ -4,6 +4,8 @@ import { before, instead } from '@valenced/patcher'
 import { appendLinks, formatLink, rewriteEmojis, stickerUrl } from './convert'
 import { watchContainers } from './find'
 import {
+	collectAfter,
+	collectSamples,
 	findEmojiTemplate,
 	mayNeedTransform,
 	transformRows,
@@ -12,6 +14,7 @@ import {
 import { getStorage, settings } from './storage'
 import type { EmojiRef, StickerRef } from './convert'
 import type { Watch } from './find'
+import type { RowSamples } from './render'
 
 type Fn = (...args: any[]) => any
 type Cleanup = () => unknown
@@ -352,7 +355,7 @@ export function applyModulePatches(cleanup: (...fns: Cleanup[]) => void) {
 /// CHAT RENDERING
 
 /** Shape of the last `updateRows` call with Freemoji content, for diagnostics. */
-export const rowSample = { value: '' }
+export const rowSamples: RowSamples & { args?: string } = {}
 
 function getChatModule(): Record<string, Fn> | undefined {
 	for (const name of ['NativeChatModule', 'DCDChatManager']) {
@@ -373,14 +376,6 @@ function describeArgs(args: unknown[]): string {
 			return `[${i}] ${a === null ? 'null' : typeof a}`
 		})
 		.join(' ')
-}
-
-/** Cuts a row down to the parts that matter for Freemoji. */
-function sampleRow(rows: any[]): string {
-	const hit = rows.find(r => mayNeedTransform(JSON.stringify(r ?? null)))
-	if (!hit) return ''
-	const text = JSON.stringify(hit)
-	return text.length > 4000 ? `${text.slice(0, 4000)}...` : text
 }
 
 export function patchChatRows(cleanup: (...fns: Cleanup[]) => void) {
@@ -418,8 +413,8 @@ export function patchChatRows(cleanup: (...fns: Cleanup[]) => void) {
 						: undefined
 				if (!rows) return args
 
-				const sample = sampleRow(rows)
-				if (sample) rowSample.value = `${describeArgs(args)}\n${sample}`
+				rowSamples.args ??= describeArgs(args)
+				collectSamples(rows, rowSamples)
 
 				if (!liveTemplate) {
 					liveTemplate = findEmojiTemplate(rows)
@@ -427,14 +422,13 @@ export function patchChatRows(cleanup: (...fns: Cleanup[]) => void) {
 				}
 				const template = liveTemplate ?? s.emojiTemplate
 
-				if (
-					transformRows(rows, {
-						emojis: s.emojis,
-						stickers: s.stickers,
-						template,
-					}) &&
-					typeof raw === 'string'
-				)
+				const changed = transformRows(rows, {
+					emojis: s.emojis,
+					stickers: s.stickers,
+					template,
+				})
+				if (changed) collectAfter(rows, rowSamples)
+				if (changed && typeof raw === 'string')
 					args[at] = JSON.stringify(parsed)
 			} catch (e) {
 				console.error('[Freemoji] row transform failed', e)

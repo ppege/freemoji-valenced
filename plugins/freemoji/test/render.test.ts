@@ -271,3 +271,60 @@ test('unlockResult keeps result types so callers can still use them', () => {
 	expect(unlockResult(3)).toBe(3)
 	expect(unlockResult([1, 2])).toEqual([])
 })
+
+test('collectSamples keeps one of each useful row, trimmed to relevant fields', () => {
+	const { collectSamples, collectAfter } = require('../js/render')
+	const samples: Record<string, string> = {}
+	const jumbo = {
+		type: 'customEmoji',
+		id: '1',
+		src: 'https://cdn.discordapp.com/emojis/1.webp?size=96',
+		jumboable: true,
+	}
+	const fake = {
+		type: 'link',
+		target: 'https://cdn.discordapp.com/emojis/2.webp?size=48',
+		content: [],
+	}
+	const sticker = {
+		type: 'link',
+		target: 'https://media.discordapp.net/stickers/3.png?size=160',
+		content: [],
+	}
+	const rows = [
+		{
+			message: { id: 'a', author: { big: 'x'.repeat(100) }, content: [jumbo] },
+		},
+		{ message: { id: 'b', content: [fake], embeds: [{ url: fake.target }] } },
+		{
+			message: { id: 'c', content: [], stickers: [{ id: '9', formatType: 1 }] },
+		},
+		{
+			message: {
+				id: 'd',
+				content: [sticker],
+				embeds: [{ url: sticker.target, image: { width: 160 } }],
+			},
+		},
+	]
+	collectSamples(rows, samples)
+	expect(JSON.parse(samples.realJumbo!)).toEqual({
+		keys: ['id', 'author', 'content'],
+		content: [jumbo],
+	})
+	expect(samples.fakeEmoji).toContain('/emojis/2.webp')
+	expect(JSON.parse(samples.realSticker!).stickers).toEqual([
+		{ id: '9', formatType: 1 },
+	])
+	expect(samples.fakeSticker).toContain('"image":{"width":160}')
+
+	rows[1]!.message.content = [
+		{
+			...jumbo,
+			id: '2',
+			src: 'https://cdn.discordapp.com/emojis/2.webp?size=44',
+		},
+	]
+	collectAfter(rows.slice(1, 2), samples)
+	expect(samples.fakeEmojiAfter).toContain('"id":"2"')
+})
