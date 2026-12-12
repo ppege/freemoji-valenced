@@ -5,7 +5,7 @@ import type { LinkStyle } from './convert'
 export const PLUGIN_ID = 'freemoji.valenced'
 
 /** Bumped when defaults change in a way saved settings should pick up. */
-const SCHEMA = 2
+const SCHEMA = 3
 
 export interface Settings {
 	schema: number
@@ -14,6 +14,10 @@ export interface Settings {
 	emojiSize: number
 	stickerSize: number
 	linkStyle: LinkStyle
+	/** Shows Freemoji links as emojis and sticker-sized images on this device. */
+	render: boolean
+	/** A real emoji node from Discord's chat rows, cloned for fake emojis. */
+	emojiTemplate?: unknown
 }
 
 export const defaults: Settings = {
@@ -21,8 +25,9 @@ export const defaults: Settings = {
 	emojis: true,
 	stickers: true,
 	emojiSize: 48,
-	stickerSize: 320,
+	stickerSize: 160,
 	linkStyle: 'masked',
+	render: true,
 }
 
 let instance: JsonStorage<Settings> | undefined
@@ -48,6 +53,6 @@ export async function migrate() {
 	const saved = (await storage.get()) as Partial<Settings>
 	if ((saved.schema ?? 1) >= SCHEMA) return
 
-	// 1.0.0 saved 160px stickers, which looked worse than real ones
-	await storage.set({ schema: SCHEMA, stickerSize: 320 })
+	// Send real sticker size. The renderer shows them sharp on this device.
+	await storage.set({ schema: SCHEMA, stickerSize: 160 })
 }

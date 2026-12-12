@@ -34,6 +34,7 @@ const statusRows: [keyof typeof status, string][] = [
 	['messages', 'Message sending'],
 	['sendStickers', 'Sticker sending'],
 	['uploads', 'Messages with attachments'],
+	['rows', 'Chat rendering'],
 ]
 
 export default function Settings() {
@@ -59,6 +60,12 @@ export default function Settings() {
 						subLabel="Sends stickers you can't use as image links"
 						value={s.stickers}
 						onValueChange={stickers => set({ stickers })}
+					/>
+					<TableSwitchRow
+						label="Show as real emojis and stickers"
+						subLabel="On this device, shows Freemoji links as emojis and sticker-sized images, like FakeNitro does. Others without the plugin see links."
+						value={s.render}
+						onValueChange={render => set({ render })}
 					/>
 				</TableRowGroup>
 
@@ -102,7 +109,7 @@ export default function Settings() {
 
 				<TableRadioGroup
 					title="Sticker size"
-					description="160px matches a real sticker's size but looks softer. 320px is sharp but shows twice as big."
+					description="Size other people see. 160px matches a real sticker. With Show as real on, you see them sharp at 160 either way."
 					value={String(s.stickerSize)}
 					onChange={(v: string) => set({ stickerSize: Number(v) })}
 				>

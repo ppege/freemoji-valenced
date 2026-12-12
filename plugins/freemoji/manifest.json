@@ -7,7 +7,7 @@
 	"contributors": [
 		"maisy <257109471589957632>"
 	],
-	"version": "1.2.0",
+	"version": "1.3.0",
 	"dependencies": {
 		"valenced.api": {
 			"version": ">=1 <2"

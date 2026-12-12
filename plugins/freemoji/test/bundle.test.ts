@@ -34,6 +34,7 @@ let storageCache: any
 let storageSaved: any
 let getterTouched = false
 const proxyWrites: string[] = []
+const rowCalls: string[] = []
 
 function setup() {
 	sent = []
@@ -198,6 +199,14 @@ function setup() {
 		},
 		react: { ReactJSXRuntime: {}, ReactNative: {} },
 	}
+	rowCalls.length = 0
+	;(globalThis as any).nativeModuleProxy = {
+		NativeChatModule: {
+			updateRows(_id: string, json: string) {
+				rowCalls.push(json)
+			},
+		},
+	}
 	;(globalThis as any).plugin = (o: any) => o
 
 	const result: any = new Function(`return ${code}`)()
@@ -282,7 +291,7 @@ test('sendStickers: usable stickers go through, unusable become links', () => {
 
 	modules.Messages.sendStickers('c1', ['s2', 's3'])
 	expect(sent[0].content).toBe(
-		'[away](https://media.discordapp.net/stickers/s3.gif?size=320&quality=lossless)',
+		'[away](https://media.discordapp.net/stickers/s3.gif?size=160&quality=lossless)',
 	)
 	expect(sent[0].stickerIds).toEqual(['s2'])
 })
@@ -299,7 +308,7 @@ test('sticker suggestions attached to a message are converted', () => {
 		stickerIds: ['s3', 's1'],
 	})
 	expect(sent[0].content).toBe(
-		'lol [away](https://media.discordapp.net/stickers/s3.gif?size=320&quality=lossless)',
+		'lol [away](https://media.discordapp.net/stickers/s3.gif?size=160&quality=lossless)',
 	)
 	expect(sent[0].stickerIds).toEqual(['s1'])
 })
@@ -338,9 +347,9 @@ test('nested and default-export containers get patched, getters are not read', (
 	).toBe(true)
 })
 
-test('settings saved by 1.0.0 move to 320px stickers', async () => {
+test('old settings move to 160px stickers', async () => {
 	await new Promise(r => setTimeout(r, 0))
-	expect(storageSaved).toEqual({ schema: 2, stickerSize: 320 })
+	expect(storageSaved).toEqual({ schema: 3, stickerSize: 160 })
 })
 
 test('catch-all proxies are skipped', () => {
@@ -356,4 +365,55 @@ test('emoji lock checks are unlocked, and restored when switched off', () => {
 	storageCache = { emojis: false }
 	expect(EmojiUtils.isEmojiPremiumLocked()).toBe(true)
 	expect(EmojiUtils.getEmojiUnavailableReason()).toBe(2)
+})
+
+test('chat rows: emoji links render as emojis once a real emoji was seen', () => {
+	const Chat = (globalThis as any).nativeModuleProxy.NativeChatModule
+	const real = {
+		type: 'customEmoji',
+		id: '1',
+		alt: ':a:',
+		src: 'https://cdn.discordapp.com/emojis/1.webp?size=44',
+		frozenSrc: 'https://cdn.discordapp.com/emojis/1.webp?size=44',
+	}
+	const link = {
+		type: 'link',
+		target: 'https://cdn.discordapp.com/emojis/2.webp?size=48',
+		content: [{ type: 'text', content: 'other' }],
+	}
+
+	// No template yet: unchanged
+	Chat.updateRows(
+		'l',
+		JSON.stringify([{ type: 1, message: { content: [link] } }]),
+	)
+	expect(JSON.parse(rowCalls[0]!)[0].message.content[0].type).toBe('link')
+
+	Chat.updateRows(
+		'l',
+		JSON.stringify([
+			{ type: 1, message: { content: [real] } },
+			{ type: 1, message: { content: [link] } },
+		]),
+	)
+	const rows = JSON.parse(rowCalls[1]!)
+	expect(rows[1].message.content[0]).toMatchObject({
+		type: 'customEmoji',
+		id: '2',
+		alt: ':other:',
+	})
+	expect(storageSaved.emojiTemplate).toMatchObject({ type: 'customEmoji' })
+
+	// Switched off: passes through untouched
+	storageCache = { render: false }
+	const raw = JSON.stringify([{ type: 1, message: { content: [real, link] } }])
+	Chat.updateRows('l', raw)
+	expect(rowCalls[2]).toBe(raw)
+})
+
+test('chat rows: unrelated rows are passed through without parsing', () => {
+	const Chat = (globalThis as any).nativeModuleProxy.NativeChatModule
+	const raw = '{"not":"json array'
+	Chat.updateRows('l', raw)
+	expect(rowCalls[0]).toBe(raw)
 })

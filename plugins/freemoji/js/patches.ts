@@ -3,7 +3,8 @@ import { Stores } from '@valenced/discord/flux'
 import { before, instead } from '@valenced/patcher'
 import { appendLinks, formatLink, rewriteEmojis, stickerUrl } from './convert'
 import { onContainers } from './find'
-import { settings } from './storage'
+import { findEmojiTemplate, mayNeedTransform, transformRows } from './render'
+import { getStorage, settings } from './storage'
 import type { EmojiRef, StickerRef } from './convert'
 
 type Fn = (...args: any[]) => any
@@ -17,6 +18,7 @@ export const status = {
 	messages: [] as string[],
 	sendStickers: [] as string[],
 	uploads: [] as string[],
+	rows: [] as string[],
 }
 
 /// ORIGINAL CHECKS
@@ -306,9 +308,65 @@ export function applyPatches(cleanup: (...fns: Cleanup[]) => void) {
 		}),
 	)
 
+	patchChatRows(cleanup)
+
 	cleanup(() => {
 		for (const list of Object.values(status)) list.length = 0
 		realCanUseEmojisEverywhere = realCanUseAnimatedEmojis = undefined
 		realGetStickerSendability = realIsSendableSticker = undefined
 	})
+}
+
+/// CHAT RENDERING
+
+function getChatModule(): Record<string, Fn> | undefined {
+	for (const name of ['NativeChatModule', 'DCDChatManager']) {
+		try {
+			const mod = (globalThis.__turboModuleProxy?.(name) ??
+				globalThis.nativeModuleProxy?.[name]) as Record<string, Fn> | undefined
+			if (typeof mod?.updateRows === 'function') return mod
+		} catch {}
+	}
+}
+
+function patchChatRows(cleanup: (...fns: Cleanup[]) => void) {
+	const Chat = getChatModule()
+	if (!Chat) return
+
+	// Fresh template from this session, so it follows Discord's current row format
+	let liveTemplate: unknown
+
+	cleanup(
+		// updateRows(listId, rowsJson)
+		before(Chat, 'updateRows', args => {
+			const s = settings()
+			const json = args[1]
+			if (!s.render || typeof json !== 'string' || !mayNeedTransform(json))
+				return args
+
+			try {
+				const rows = JSON.parse(json)
+				if (!Array.isArray(rows)) return args
+
+				if (!liveTemplate) {
+					liveTemplate = findEmojiTemplate(rows)
+					if (liveTemplate) getStorage().set({ emojiTemplate: liveTemplate })
+				}
+				const template = liveTemplate ?? s.emojiTemplate
+
+				if (
+					transformRows(rows, {
+						emojis: s.emojis,
+						stickers: s.stickers,
+						template,
+					})
+				)
+					args[1] = JSON.stringify(rows)
+			} catch (e) {
+				console.error('[Freemoji] row transform failed', e)
+			}
+			return args
+		}),
+	)
+	status.rows.push('NativeChatModule.updateRows')
 }

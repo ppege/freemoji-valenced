@@ -19,11 +19,19 @@ It's a port of maisy's Freemoji for Vendetta, with sticker support added.
 - Stickers you can't use become image links. Stickers you can use are sent normally.
 - Leaves everything alone if you actually have Nitro.
 
+## Showing them like the real thing
+
+Like FakeNitro, Freemoji can show its links as real emojis and sticker-sized images on your
+own device. It rewrites the chat rows Discord sends to its native renderer. Emoji links turn
+into emoji nodes, cloned from a real custom emoji seen in your chat. Sticker-only messages hide
+the link text and show the image at sticker size, loaded at 320px so it stays sharp.
+People without the plugin still see links.
+
 ## Settings
 
 Emojis and stickers can be switched on and off separately. You can pick masked
 links (`[name](url)`) or plain URLs, and choose the emoji and sticker image size.
-Stickers default to 320px lossless, the size Discord stores them at.
+Stickers are sent at 160px, the size of a real sticker.
 The Status section shows which Discord modules the plugin found on your version, and
 **Copy diagnostics** copies a report for debugging.
 
