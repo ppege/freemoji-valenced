@@ -32,6 +32,8 @@ let premiumType = 0
 let modules: Record<string, any>
 let storageCache: any
 let storageSaved: any
+/** Settings file contents before the plugin starts. */
+let initialSaved: any = { schema: 1, stickerSize: 160 }
 let getterTouched = false
 const proxyWrites: string[] = []
 const rowCalls: string[] = []
@@ -41,7 +43,7 @@ function setup() {
 	stickerCalls = []
 	toasts = []
 	storageCache = undefined
-	storageSaved = { schema: 1, stickerSize: 160 }
+	storageSaved = { ...initialSaved }
 
 	const Messages = {
 		receiveMessage() {},
@@ -364,9 +366,9 @@ test('nested and default-export containers get patched, getters are not read', (
 	).toBe(true)
 })
 
-test('old settings move to 160px stickers', async () => {
+test('old settings move to 48px emojis and 160px stickers', async () => {
 	await new Promise(r => setTimeout(r, 0))
-	expect(storageSaved).toEqual({ schema: 3, stickerSize: 160 })
+	expect(storageSaved).toEqual({ schema: 4, emojiSize: 48, stickerSize: 160 })
 })
 
 test('catch-all proxies are skipped', () => {
@@ -481,4 +483,28 @@ test('chat rows passed as objects are edited in place', () => {
 	expect(received[1].message.content[0].src).toContain(
 		'/emojis/3.webp?size=160&animated=true',
 	)
+})
+
+test('emoji size saved by 1.6.0 moves to 48px, other settings stay', async () => {
+	initialSaved = {
+		schema: 3,
+		emojiSize: 32,
+		stickerSize: 160,
+		linkStyle: 'plain',
+	}
+	ctx = setup()
+	await new Promise(r => setTimeout(r, 0))
+	expect(storageSaved).toEqual({
+		schema: 4,
+		emojiSize: 48,
+		stickerSize: 160,
+		linkStyle: 'plain',
+	})
+
+	// Already migrated: a size picked after 1.6.1 stays
+	initialSaved = { schema: 4, emojiSize: 64, stickerSize: 160 }
+	ctx = setup()
+	await new Promise(r => setTimeout(r, 0))
+	expect(storageSaved.emojiSize).toBe(64)
+	initialSaved = { schema: 1, stickerSize: 160 }
 })

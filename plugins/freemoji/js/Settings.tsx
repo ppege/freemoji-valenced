@@ -83,6 +83,7 @@ export default function Settings() {
 
 				<TableRadioGroup
 					title="Emoji size"
+					description="48px matches Discord's big emojis. Discord draws emoji-only messages at this size, so smaller looks tiny and bigger looks huge."
 					value={String(s.emojiSize)}
 					onChange={(v: string) => set({ emojiSize: Number(v) })}
 				>

@@ -5,7 +5,7 @@ import type { LinkStyle } from './convert'
 export const PLUGIN_ID = 'freemoji.valenced'
 
 /** Bumped when defaults change in a way saved settings should pick up. */
-const SCHEMA = 3
+const SCHEMA = 4
 
 export interface Settings {
 	schema: number
@@ -57,6 +57,7 @@ export async function migrate() {
 	const saved = (await storage.get()) as Partial<Settings>
 	if ((saved.schema ?? 1) >= SCHEMA) return
 
-	// Send real sticker size. The renderer shows them sharp on this device.
-	await storage.set({ schema: SCHEMA, stickerSize: 160 })
+	// Discord draws emoji-only messages at the sent image size, and 48 matches
+	// its real big emojis. Stickers go out at real sticker size.
+	await storage.set({ schema: SCHEMA, emojiSize: 48, stickerSize: 160 })
 }

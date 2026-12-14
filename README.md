@@ -35,12 +35,6 @@ Stickers are sent at 160px, the size of a real sticker.
 The Status section shows which Discord modules the plugin found on your version, and
 **Copy diagnostics** copies a report for debugging.
 
-### Emoji size
-
-Use **48px** for emoji. Discord draws emoji-only Freemoji messages at the size of the
-image that was sent, and 48 matches its real big emoji. Smaller sizes look tiny, bigger
-ones look huge, for you and for people without the plugin.
-
 ## Limits
 
 - Other people see an image, not a real emoji. It doesn't animate inline with text.
