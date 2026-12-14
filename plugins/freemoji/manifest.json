@@ -2,9 +2,8 @@
 	"format": 1,
 	"id": "freemoji.valenced",
 	"name": "Freemoji",
-	"description": "Sends emojis and stickers you can't use without Nitro as image links. Based on maisy's Freemoji for Vendetta.",
-	"author": "Freemoji Valenced port",
-	"contributors": ["maisy <257109471589957632>"],
+	"description": "Sends emojis and stickers you can't use without Nitro as image links. Inspired by maisy's Freemoji for Vendetta.",
+	"author": "ppege",
 	"version": "1.6.0",
 	"dependencies": {
 		"valenced.api": {

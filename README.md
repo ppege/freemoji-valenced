@@ -1,7 +1,7 @@
 # Freemoji for Valenced
 
 Sends custom emojis and stickers you can't use without Nitro as image links.
-It's a port of maisy's Freemoji for Vendetta, with sticker support added.
+Inspired by maisy's Freemoji for Vendetta, rewritten from scratch for Valenced, with sticker support added.
 
 ## Install
 
@@ -48,6 +48,15 @@ ones look huge, for you and for people without the plugin.
 - APNG stickers are sent as PNG and may show as a still image.
 - The channel needs the Embed Links permission for images to show.
 - Client mods break Discord's Terms of Service.
+
+## Credits
+
+- [Freemoji](https://github.com/maisymoe/strife) by maisy, the Vendetta plugin this one is inspired by.
+  No code is shared with it.
+- [FakeNitro](https://github.com/Vendicated/Vencord/tree/main/src/plugins/fakeNitro) from Vencord,
+  for the idea of showing fake emojis and stickers as real ones to plugin users.
+- [nexpid's Bunny plugins](https://github.com/nexpid/BunnyPlugins), for how mobile Discord
+  passes chat rows to its native renderer.
 
 ## Build
 

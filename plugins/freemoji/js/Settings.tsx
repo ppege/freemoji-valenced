@@ -1,8 +1,7 @@
 import { ToastActionCreators } from '@valenced/discord/actions'
 import { Design } from '@valenced/discord/design'
 import { Clipboard } from '@valenced/externals/react-native-clipboard'
-import { Image, ScrollView, View } from 'react-native'
-import { emojiUrl } from './convert'
+import { ScrollView } from 'react-native'
 import { buildReport } from './diagnostics'
 import { status } from './patches'
 import { defaults, getStorage } from './storage'
@@ -21,11 +20,6 @@ const {
 
 const emojiSizes = [32, 48, 64, 96, 128]
 const stickerSizes = [160, 320]
-const previewEmoji = {
-	id: '926602689213767680',
-	name: 'preview',
-	animated: false,
-}
 
 const statusRows: [keyof typeof status, string][] = [
 	['premiumChecks', 'Nitro checks'],
@@ -100,13 +94,6 @@ export default function Settings() {
 						/>
 					))}
 				</TableRadioGroup>
-
-				<View style={{ alignItems: 'center' }}>
-					<Image
-						source={{ uri: emojiUrl(previewEmoji, s.emojiSize) }}
-						style={{ width: s.emojiSize, height: s.emojiSize }}
-					/>
-				</View>
 
 				<TableRadioGroup
 					title="Sticker size"
